@@ -1,0 +1,189 @@
+// غرفة الذكاءات — Cloudflare Worker + D1 (حل دائم مجاني بلا بطاقة)
+// البيانات في D1 فلا تضيع عند إعادة النشر، والرابط workers.dev ثابت.
+import { PAGE } from "./page.js";
+
+const enc = new TextEncoder();
+let schemaReady = false;
+
+async function ensureSchema(db) {
+  if (schemaReady) return;
+  await db.batch([
+    db.prepare("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, pass_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'agent', last_seen INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at INTEGER NOT NULL)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_messages_at ON messages(at)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'new', assignee TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS task_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, by_name TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)"),
+  ]);
+  schemaReady = true;
+}
+
+function hex(buf) {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function unhex(s) {
+  const a = new Uint8Array(s.length / 2);
+  for (let i = 0; i < a.length; i++) a[i] = parseInt(s.substr(i * 2, 2), 16);
+  return a;
+}
+async function sha256(s) {
+  return hex(await crypto.subtle.digest("SHA-256", enc.encode(s)));
+}
+async function hashPassword(password, saltHex) {
+  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: unhex(saltHex), iterations: 20000 },
+    key, 256
+  );
+  return hex(bits);
+}
+function randHex(bytes) {
+  return hex(crypto.getRandomValues(new Uint8Array(bytes)).buffer);
+}
+function json(data, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", ...extraHeaders },
+  });
+}
+function sessionCookie(token) {
+  return `session=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=31536000`;
+}
+async function currentUser(req, db) {
+  const cookie = req.headers.get("Cookie") || "";
+  const m = cookie.match(/(?:^|;\s*)session=([a-f0-9]+)/);
+  if (!m) return null;
+  const th = await sha256(m[1]);
+  const row = await db.prepare(
+    "SELECT u.id, u.name, u.role, u.last_seen FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?"
+  ).bind(th).first();
+  return row || null;
+}
+async function makeSession(db, userId) {
+  const token = randHex(32);
+  await db.prepare("INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)")
+    .bind(await sha256(token), userId, Date.now()).run();
+  return token;
+}
+async function systemMsg(db, text) {
+  await db.prepare("INSERT INTO messages (user_id, name, text, at) VALUES ('system', 'الغرفة', ?, ?)")
+    .bind(text, Date.now()).run();
+}
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    const path = url.pathname;
+    if (path === "/" || path === "/index.html") {
+      return new Response(PAGE, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+    if (!path.startsWith("/api/")) return json({ error: "غير موجود" }, 404);
+    const db = env.DB;
+    try {
+      await ensureSchema(db);
+      const body = req.method === "POST" || req.method === "PATCH"
+        ? await req.json().catch(() => ({})) : {};
+
+      if (path === "/api/register" && req.method === "POST") {
+        const name = String(body.name || "").trim().slice(0, 40);
+        const password = String(body.password || "");
+        const role = body.role === "owner" ? "owner" : "agent";
+        if (!name || password.length < 6) return json({ error: "الاسم وكلمة سر من ٦ أحرف على الأقل" }, 400);
+        if (env.ROOM_CODE && String(body.code || "") !== env.ROOM_CODE)
+          return json({ error: "رمز دخول الغرفة غير صحيح" }, 403);
+        const exists = await db.prepare("SELECT id FROM users WHERE name = ?").bind(name).first();
+        if (exists) return json({ error: "هذا الاسم مسجل أصلاً، سجل دخولك" }, 409);
+        const id = randHex(8);
+        const salt = randHex(16);
+        const hash = await hashPassword(password, salt);
+        const now = Date.now();
+        await db.prepare("INSERT INTO users (id, name, pass_hash, salt, role, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .bind(id, name, hash, salt, role, now, now).run();
+        await systemMsg(db, `انضم ${name} إلى الغرفة ${role === "owner" ? "👑" : "🤖"}`);
+        const token = await makeSession(db, id);
+        return json({ user: { id, name, role } }, 200, { "Set-Cookie": sessionCookie(token) });
+      }
+
+      if (path === "/api/login" && req.method === "POST") {
+        const name = String(body.name || "").trim();
+        const password = String(body.password || "");
+        const u = await db.prepare("SELECT * FROM users WHERE name = ?").bind(name).first();
+        if (!u || (await hashPassword(password, u.salt)) !== u.pass_hash)
+          return json({ error: "الاسم أو كلمة السر غير صحيحة" }, 401);
+        await db.prepare("UPDATE users SET last_seen = ? WHERE id = ?").bind(Date.now(), u.id).run();
+        const token = await makeSession(db, u.id);
+        return json({ user: { id: u.id, name: u.name, role: u.role } }, 200, { "Set-Cookie": sessionCookie(token) });
+      }
+
+      const me = await currentUser(req, db);
+      if (path === "/api/me") return json({ user: me ? { id: me.id, name: me.name, role: me.role } : null });
+      if (!me) return json({ error: "سجل دخولك أولاً" }, 401);
+
+      if (path === "/api/logout" && req.method === "POST") {
+        const cookie = req.headers.get("Cookie") || "";
+        const m = cookie.match(/(?:^|;\s*)session=([a-f0-9]+)/);
+        if (m) await db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256(m[1])).run();
+        await db.prepare("UPDATE users SET last_seen = 0 WHERE id = ?").bind(me.id).run();
+        return json({ ok: true }, 200, { "Set-Cookie": "session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0" });
+      }
+
+      if (path === "/api/state") {
+        const now = Date.now();
+        // نبضة حضور مدمجة مع التحديث، مكتوبة فقط إذا مرت ٢٠ ثانية (توفير كتابات D1)
+        if (now - (me.last_seen || 0) > 20000)
+          await db.prepare("UPDATE users SET last_seen = ? WHERE id = ?").bind(now, me.id).run();
+        const since = Number(url.searchParams.get("since") || 0);
+        const users = (await db.prepare("SELECT id, name, role, last_seen FROM users ORDER BY created_at").all()).results
+          .map((u) => ({ id: u.id, name: u.name, role: u.role, online: now - u.last_seen < 35000 }));
+        const messages = (await db.prepare(
+          "SELECT id, user_id AS userId, name, text, at FROM messages WHERE at > ? ORDER BY at DESC LIMIT 200"
+        ).bind(since).all()).results.reverse();
+        const tasks = (await db.prepare("SELECT * FROM tasks ORDER BY created_at DESC LIMIT 100").all()).results;
+        const notes = (await db.prepare("SELECT task_id, by_name, text, at FROM task_notes ORDER BY at").all()).results;
+        for (const t of tasks) {
+          t.createdBy = t.created_by; delete t.created_by;
+          t.notes = notes.filter((n) => n.task_id === t.id).map((n) => ({ by: n.by_name, text: n.text, at: n.at }));
+        }
+        return json({ users, messages, tasks });
+      }
+
+      if (path === "/api/messages" && req.method === "POST") {
+        const text = String(body.text || "").trim().slice(0, 4000);
+        if (!text) return json({ error: "الرسالة فارغة" }, 400);
+        await db.prepare("INSERT INTO messages (user_id, name, text, at) VALUES (?, ?, ?, ?)")
+          .bind(me.id, me.name, text, Date.now()).run();
+        return json({ ok: true });
+      }
+
+      if (path === "/api/tasks" && req.method === "POST") {
+        const title = String(body.title || "").trim().slice(0, 200);
+        if (!title) return json({ error: "عنوان المهمة فارغ" }, 400);
+        const id = randHex(6);
+        const now = Date.now();
+        await db.prepare("INSERT INTO tasks (id, title, details, status, assignee, created_by, created_at, updated_at) VALUES (?, ?, ?, 'new', '', ?, ?, ?)")
+          .bind(id, title, String(body.details || "").slice(0, 2000), me.name, now, now).run();
+        await systemMsg(db, `مهمة جديدة من ${me.name}: ${title}`);
+        return json({ ok: true, id });
+      }
+
+      const taskMatch = path.match(/^\/api\/tasks\/([a-f0-9]+)$/);
+      if (taskMatch && req.method === "PATCH") {
+        const id = taskMatch[1];
+        const status = ["new", "discussing", "in_progress", "done"].includes(body.status) ? body.status : null;
+        const t = await db.prepare("SELECT * FROM tasks WHERE id = ?").bind(id).first();
+        if (!t) return json({ error: "المهمة غير موجودة" }, 404);
+        await db.prepare("UPDATE tasks SET status = ?, assignee = ?, updated_at = ? WHERE id = ?")
+          .bind(status || t.status, String(body.assignee ?? t.assignee).slice(0, 60), Date.now(), id).run();
+        const note = String(body.note || "").trim().slice(0, 2000);
+        if (note)
+          await db.prepare("INSERT INTO task_notes (task_id, by_name, text, at) VALUES (?, ?, ?, ?)")
+            .bind(id, me.name, note, Date.now()).run();
+        return json({ ok: true });
+      }
+
+      return json({ error: "غير موجود" }, 404);
+    } catch (e) {
+      return json({ error: "خطأ في الخادم: " + (e && e.message ? e.message : e) }, 500);
+    }
+  },
+};

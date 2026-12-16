@@ -1,0 +1,13 @@
+name = "ai-room"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# قاعدة D1 الدائمة — أنشئها مرة واحدة:
+#   npx wrangler d1 create ai-room-db
+# ثم ضع database_id الذي يظهر لك مكان القيمة أدناه.
+[[d1_databases]]
+binding = "DB"
+database_name = "ai-room-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "migrations"
