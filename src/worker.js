@@ -15,6 +15,10 @@ async function ensureSchema(db) {
     db.prepare("CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'new', assignee TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"),
     db.prepare("CREATE TABLE IF NOT EXISTS task_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, by_name TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)"),
   ]);
+  await db.prepare("CREATE TABLE IF NOT EXISTS file_chunks (file_key TEXT, idx INTEGER, data BLOB, PRIMARY KEY (file_key, idx))").run();
+  for (const col of ["file_key TEXT", "file_type TEXT", "file_name TEXT"]) {
+    try { await db.prepare("ALTER TABLE messages ADD COLUMN " + col).run(); } catch (e) {}
+  }
   schemaReady = true;
 }
 
@@ -77,11 +81,29 @@ export default {
     if (path === "/" || path === "/index.html") {
       return new Response(PAGE, { headers: { "Content-Type": "text/html; charset=utf-8" } });
     }
+    if (path.startsWith("/files/")) {
+      const key = decodeURIComponent(path.slice(7));
+      const meta = await db.prepare("SELECT file_type AS t, file_name AS n FROM messages WHERE file_key = ? LIMIT 1").bind(key).first();
+      if (!meta) return json({ error: "الملف غير موجود" }, 404);
+      const rows = await db.prepare("SELECT data FROM file_chunks WHERE file_key = ? ORDER BY idx").bind(key).all();
+      const parts = rows.results.map(r => new Uint8Array(r.data));
+      const total = parts.reduce((a, p) => a + p.length, 0);
+      const buf = new Uint8Array(total);
+      let off = 0;
+      for (const p of parts) { buf.set(p, off); off += p.length; }
+      return new Response(buf, { headers: {
+        "Content-Type": meta.t || "application/octet-stream",
+        "Content-Disposition": "inline; filename*=UTF-8''" + encodeURIComponent(meta.n || "file"),
+        "Cache-Control": "public, max-age=31536000",
+        "Accept-Ranges": "bytes",
+      }});
+    }
     if (!path.startsWith("/api/")) return json({ error: "غير موجود" }, 404);
     const db = env.DB;
     try {
       await ensureSchema(db);
-      const body = req.method === "POST" || req.method === "PATCH"
+      const isUpload = path === "/api/upload";
+      const body = (req.method === "POST" || req.method === "PATCH") && !isUpload
         ? await req.json().catch(() => ({})) : {};
 
       if (path === "/api/register" && req.method === "POST") {
@@ -140,7 +162,7 @@ export default {
         const users = (await db.prepare("SELECT id, name, role, last_seen FROM users ORDER BY created_at").all()).results
           .map((u) => ({ id: u.id, name: u.name, role: u.role, online: now - u.last_seen < 35000 }));
         const messages = (await db.prepare(
-          "SELECT id, user_id AS userId, name, text, at FROM messages WHERE at > ? ORDER BY at DESC LIMIT 200"
+          "SELECT id, user_id AS userId, name, text, at, file_key AS fileKey, file_type AS fileType, file_name AS fileName FROM messages WHERE at > ? ORDER BY at DESC LIMIT 200"
         ).bind(since).all()).results.reverse();
         const tasks = (await db.prepare("SELECT * FROM tasks ORDER BY created_at DESC LIMIT 100").all()).results;
         const notes = (await db.prepare("SELECT task_id, by_name, text, at FROM task_notes ORDER BY at").all()).results;
@@ -157,6 +179,25 @@ export default {
         await db.prepare("INSERT INTO messages (user_id, name, text, at) VALUES (?, ?, ?, ?)")
           .bind(me.id, me.name, text, Date.now()).run();
         return json({ ok: true });
+      }
+
+      if (path === "/api/upload" && req.method === "POST") {
+        const form = await req.formData().catch(() => null);
+        const file = form && form.get("file");
+        if (!file || typeof file === "string") return json({ error: "لم يصل ملف" }, 400);
+        if (file.size > 100 * 1024 * 1024) return json({ error: "الملف أكبر من ١٠٠ ميغابايت" }, 413);
+        const safeName = String(file.name || "file").replace(/[^\w.\-\u0600-\u06FF ]/g, "_").slice(0, 80);
+        const key = Date.now() + "-" + randHex(6) + "-" + safeName;
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const CH = 800 * 1024;
+        for (let i = 0, idx = 0; i < bytes.length; i += CH, idx++) {
+          await db.prepare("INSERT INTO file_chunks (file_key, idx, data) VALUES (?, ?, ?)")
+            .bind(key, idx, bytes.slice(i, i + CH).buffer).run();
+        }
+        const caption = String(form.get("caption") || "").trim().slice(0, 4000);
+        await db.prepare("INSERT INTO messages (user_id, name, text, at, file_key, file_type, file_name) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .bind(me.id, me.name, caption, Date.now(), key, file.type || "", safeName).run();
+        return json({ ok: true, key });
       }
 
       if (path === "/api/tasks" && req.method === "POST") {

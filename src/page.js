@@ -70,6 +70,10 @@ export const PAGE = `<!DOCTYPE html>
   #composer { display:flex; align-items:flex-end; gap:10px; padding:10px 14px calc(10px + env(safe-area-inset-bottom)); background:#0b141a; }
   #msgText { flex:1; font-family:inherit; font-size:23px; font-weight:600; padding:15px 20px; border-radius:28px; border:none; background:#202c33; color:#fff; resize:none; max-height:140px; }
   #msgText::placeholder { color:#8696a0; }
+  #attachBtn { width:56px; height:56px; flex:none; border-radius:50%; border:none; background:#2a3942; color:#fff; font-size:26px; cursor:pointer; }
+  .bubble img.att, .bubble video.att { max-width:100%; width:420px; border-radius:12px; display:block; margin:4px 0; }
+  .bubble a { color:#53bdeb; word-break:break-all; }
+  .fileLink { display:block; background:rgba(255,255,255,.08); padding:12px; border-radius:10px; margin:4px 0; font-weight:900; }
   #sendBtn { width:60px; height:60px; flex:none; border-radius:50%; border:none; background:#00a884; color:#fff; font-size:27px; display:flex; align-items:center; justify-content:center; transform:scaleX(-1); }
 
   /* لوحة المهام */
@@ -155,6 +159,8 @@ export const PAGE = `<!DOCTYPE html>
     </div>
     <div id="messages"></div>
     <div id="composer">
+      <button id="attachBtn" aria-label="إرفاق ملف" title="صورة / فيديو / ملف">📎</button>
+      <input type="file" id="fileInput" class="hidden">
       <textarea id="msgText" rows="1" placeholder="اكتب رسالة... مثال: أريد فيديو"></textarea>
       <button id="sendBtn" aria-label="إرسال">➤</button>
     </div>
@@ -205,6 +211,16 @@ function api(path, opts){
   });
 }
 function esc(s){ var d=document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }
+function linkify(s){ return esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>'); }
+function attHtml(m){
+  if (!m.fileKey) return '';
+  var url = '/files/' + encodeURIComponent(m.fileKey);
+  var t = m.fileType || '';
+  if (t.indexOf('image/') === 0) return '<a href="'+url+'" target="_blank"><img class="att" src="'+url+'" alt="'+esc(m.fileName||'')+'"></a>';
+  if (t.indexOf('video/') === 0) return '<video class="att" src="'+url+'" controls playsinline></video>';
+  if (t.indexOf('audio/') === 0) return '<audio src="'+url+'" controls style="width:100%"></audio>';
+  return '<a class="fileLink" href="'+url+'" target="_blank" download>📄 '+esc(m.fileName || 'ملف')+'</a>';
+}
 function timeStr(ts){ return new Date(ts).toLocaleTimeString('ar-IQ',{hour:'numeric',minute:'2-digit'}); }
 function auth(kind){
   $('authError').classList.add('hidden');
@@ -260,7 +276,8 @@ function poll(){
         row.className = 'msgRow ' + (mine ? 'mine' : 'theirs');
         row.innerHTML = '<div class="bubble">'
           + (mine ? '' : '<div class="who" style="color:'+nameColor(m.name)+'">'+esc(m.name)+'</div>')
-          + '<div class="text">'+esc(m.text)+'</div>'
+          + attHtml(m)
+          + (m.text ? '<div class="text">'+linkify(m.text)+'</div>' : '')
           + '<div class="when">'+timeStr(m.at)+(mine?' ✓✓':'')+'</div></div>';
       }
       box.appendChild(row);
@@ -304,6 +321,24 @@ function sendMsg(){
   });
 }
 $('sendBtn').onclick = sendMsg;
+$('attachBtn').onclick = function(){ $('fileInput').click(); };
+$('fileInput').addEventListener('change', function(){
+  var f = this.files[0]; this.value = '';
+  if (!f) return;
+  if (f.size > 100*1024*1024){ alert('الملف أكبر من ١٠٠ ميغابايت'); return; }
+  var fd = new FormData();
+  fd.append('file', f);
+  fd.append('caption', $('msgText').value.trim());
+  $('msgText').value = '';
+  $('attachBtn').textContent = '⏳';
+  fetch('/api/upload', { method:'POST', body:fd }).then(function(r){
+    return r.json().catch(function(){ return {}; }).then(function(d){
+      if (!r.ok) throw new Error(d.error || 'فشل الرفع');
+    });
+  }).then(function(){ poll(); setTimeout(scrollBottom, 400); })
+    .catch(function(e){ alert(e.message); })
+    .then(function(){ $('attachBtn').textContent = '📎'; });
+});
 $('msgText').addEventListener('keydown', function(e){
   if (e.key==='Enter' && !e.shiftKey){ e.preventDefault(); sendMsg(); }
 });
