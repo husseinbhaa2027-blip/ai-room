@@ -9,5 +9,5 @@ workers_dev = true
 [[d1_databases]]
 binding = "DB"
 database_name = "ai-room-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "82763526-9829-4d7f-8eeb-cd56af1fdbd1"
 migrations_dir = "migrations"
