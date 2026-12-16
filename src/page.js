@@ -211,7 +211,7 @@ function api(path, opts){
   });
 }
 function esc(s){ var d=document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }
-function linkify(s){ return esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>'); }
+function linkify(s){ return esc(s).replace(/(https?:\\/\\/[^\\s<]+)/g, '<a href=\"$1\" target=\"_blank\" rel=\"noopener\">$1</a>'); }
 function attHtml(m){
   if (!m.fileKey) return '';
   var url = '/files/' + encodeURIComponent(m.fileKey);
