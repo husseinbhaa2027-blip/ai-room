@@ -78,6 +78,7 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const path = url.pathname;
+    const db = env.DB;
     if (path === "/" || path === "/index.html") {
       return new Response(PAGE, { headers: { "Content-Type": "text/html; charset=utf-8" } });
     }
@@ -99,7 +100,6 @@ export default {
       }});
     }
     if (!path.startsWith("/api/")) return json({ error: "غير موجود" }, 404);
-    const db = env.DB;
     try {
       await ensureSchema(db);
       const isUpload = path === "/api/upload";
