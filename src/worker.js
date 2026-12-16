@@ -86,7 +86,7 @@ export default {
       const meta = await db.prepare("SELECT file_type AS t, file_name AS n FROM messages WHERE file_key = ? LIMIT 1").bind(key).first();
       if (!meta) return json({ error: "الملف غير موجود" }, 404);
       const rows = await db.prepare("SELECT data FROM file_chunks WHERE file_key = ? ORDER BY idx").bind(key).all();
-      const parts = rows.results.map(r => new Uint8Array(r.data));
+      const parts = rows.results.map(r => Array.isArray(r.data) ? Uint8Array.from(r.data) : new Uint8Array(r.data));
       const total = parts.reduce((a, p) => a + p.length, 0);
       const buf = new Uint8Array(total);
       let off = 0;
