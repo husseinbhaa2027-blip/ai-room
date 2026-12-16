@@ -16,9 +16,13 @@ async function ensureSchema(db) {
     db.prepare("CREATE TABLE IF NOT EXISTS task_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, by_name TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)"),
   ]);
   await db.prepare("CREATE TABLE IF NOT EXISTS file_chunks (file_key TEXT, idx INTEGER, data BLOB, PRIMARY KEY (file_key, idx))").run();
-  for (const col of ["file_key TEXT", "file_type TEXT", "file_name TEXT"]) {
+  for (const col of ["file_key TEXT", "file_type TEXT", "file_name TEXT", "reply_name TEXT", "reply_text TEXT", "pinned INTEGER DEFAULT 0", "poll_id TEXT"]) {
     try { await db.prepare("ALTER TABLE messages ADD COLUMN " + col).run(); } catch (e) {}
   }
+  await db.batch([
+    db.prepare("CREATE TABLE IF NOT EXISTS polls (id TEXT PRIMARY KEY, question TEXT NOT NULL, options TEXT NOT NULL, created_by TEXT NOT NULL, at INTEGER NOT NULL)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS poll_votes (poll_id TEXT, user_id TEXT, choice INTEGER, PRIMARY KEY (poll_id, user_id))"),
+  ]);
   schemaReady = true;
 }
 
@@ -162,7 +166,7 @@ export default {
         const users = (await db.prepare("SELECT id, name, role, last_seen FROM users ORDER BY created_at").all()).results
           .map((u) => ({ id: u.id, name: u.name, role: u.role, online: now - u.last_seen < 35000 }));
         const messages = (await db.prepare(
-          "SELECT id, user_id AS userId, name, text, at, file_key AS fileKey, file_type AS fileType, file_name AS fileName FROM messages WHERE at > ? ORDER BY at DESC LIMIT 200"
+          "SELECT id, user_id AS userId, name, text, at, file_key AS fileKey, file_type AS fileType, file_name AS fileName, reply_name AS replyName, reply_text AS replyText, pinned, poll_id AS pollId FROM messages WHERE at > ? ORDER BY at DESC LIMIT 200"
         ).bind(since).all()).results.reverse();
         const tasks = (await db.prepare("SELECT * FROM tasks ORDER BY created_at DESC LIMIT 100").all()).results;
         const notes = (await db.prepare("SELECT task_id, by_name, text, at FROM task_notes ORDER BY at").all()).results;
@@ -170,14 +174,20 @@ export default {
           t.createdBy = t.created_by; delete t.created_by;
           t.notes = notes.filter((n) => n.task_id === t.id).map((n) => ({ by: n.by_name, text: n.text, at: n.at }));
         }
-        return json({ users, messages, tasks });
+        const pinned = (await db.prepare("SELECT id, name, text FROM messages WHERE pinned = 1 ORDER BY at DESC LIMIT 5").all()).results;
+        const pollRows = (await db.prepare("SELECT id, question, options, created_by AS createdBy FROM polls ORDER BY at DESC LIMIT 20").all()).results;
+        const voteRows = (await db.prepare("SELECT poll_id AS pollId, user_id AS userId, choice FROM poll_votes").all()).results;
+        const polls = pollRows.map(p => ({ ...p, options: JSON.parse(p.options), votes: voteRows.filter(v => v.pollId === p.id) }));
+        return json({ users, messages, tasks, pinned, polls });
       }
 
       if (path === "/api/messages" && req.method === "POST") {
         const text = String(body.text || "").trim().slice(0, 4000);
         if (!text) return json({ error: "الرسالة فارغة" }, 400);
-        await db.prepare("INSERT INTO messages (user_id, name, text, at) VALUES (?, ?, ?, ?)")
-          .bind(me.id, me.name, text, Date.now()).run();
+        await db.prepare("INSERT INTO messages (user_id, name, text, at, reply_name, reply_text) VALUES (?, ?, ?, ?, ?, ?)")
+          .bind(me.id, me.name, text, Date.now(),
+            String(body.replyName || "").slice(0, 40) || null,
+            String(body.replyText || "").slice(0, 300) || null).run();
         return json({ ok: true });
       }
 
@@ -200,6 +210,32 @@ export default {
         return json({ ok: true, key });
       }
 
+      const pinMatch = path.match(/^\/api\/messages\/(\d+)\/pin$/);
+      if (pinMatch && req.method === "POST") {
+        const row = await db.prepare("SELECT pinned FROM messages WHERE id = ?").bind(pinMatch[1]).first();
+        if (!row) return json({ error: "الرسالة غير موجودة" }, 404);
+        await db.prepare("UPDATE messages SET pinned = ? WHERE id = ?").bind(row.pinned ? 0 : 1, pinMatch[1]).run();
+        return json({ ok: true, pinned: row.pinned ? 0 : 1 });
+      }
+      if (path === "/api/polls" && req.method === "POST") {
+        const q = String(body.question || "").trim().slice(0, 300);
+        const opts = (Array.isArray(body.options) ? body.options : []).map(o => String(o).trim().slice(0, 80)).filter(Boolean).slice(0, 6);
+        if (!q || opts.length < 2) return json({ error: "سؤال وخياران على الأقل" }, 400);
+        const id = randHex(6);
+        await db.prepare("INSERT INTO polls (id, question, options, created_by, at) VALUES (?, ?, ?, ?, ?)")
+          .bind(id, q, JSON.stringify(opts), me.name, Date.now()).run();
+        await db.prepare("INSERT INTO messages (user_id, name, text, at, poll_id) VALUES (?, ?, ?, ?, ?)")
+          .bind(me.id, me.name, "📊 تصويت: " + q, Date.now(), id).run();
+        return json({ ok: true, id });
+      }
+      const voteMatch = path.match(/^\/api\/polls\/([a-f0-9]+)\/vote$/);
+      if (voteMatch && req.method === "POST") {
+        const choice = parseInt(body.choice, 10);
+        if (isNaN(choice)) return json({ error: "اختيار غير صحيح" }, 400);
+        await db.prepare("INSERT INTO poll_votes (poll_id, user_id, choice) VALUES (?, ?, ?) ON CONFLICT(poll_id, user_id) DO UPDATE SET choice = excluded.choice")
+          .bind(voteMatch[1], me.id, choice).run();
+        return json({ ok: true });
+      }
       if (path === "/api/tasks" && req.method === "POST") {
         const title = String(body.title || "").trim().slice(0, 200);
         if (!title) return json({ error: "عنوان المهمة فارغ" }, 400);

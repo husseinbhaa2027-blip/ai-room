@@ -70,6 +70,16 @@ export const PAGE = `<!DOCTYPE html>
   #composer { display:flex; align-items:flex-end; gap:10px; padding:10px 14px calc(10px + env(safe-area-inset-bottom)); background:#0b141a; }
   #msgText { flex:1; font-family:inherit; font-size:23px; font-weight:600; padding:15px 20px; border-radius:28px; border:none; background:#202c33; color:#fff; resize:none; max-height:140px; }
   #msgText::placeholder { color:#8696a0; }
+  .headBtn { width:52px;height:52px;flex:none;border-radius:50%;border:none;background:#2a3942;color:#fff;font-size:24px;cursor:pointer; }
+  #pinnedBar { background:#1f2c34; color:#ffd60a; padding:10px 16px; font-weight:900; font-size:19px; border-bottom:1px solid #2a3942; }
+  #searchBox { margin:8px; padding:14px; border-radius:24px; border:none; background:#2a3942; color:#fff; font-size:20px; font-weight:700; }
+  #replyBar { background:#1f2c34; color:#e9edef; padding:10px 16px; font-weight:800; font-size:19px; display:flex; gap:10px; align-items:center; }
+  #replyBar button { background:none;border:none;color:#ff6b6b;font-size:22px;cursor:pointer; }
+  .quote { background:rgba(255,255,255,.09); border-right:4px solid #00a884; border-radius:8px; padding:8px 10px; margin-bottom:6px; font-size:18px; opacity:.95; }
+  .msgActions { display:flex; gap:14px; margin-top:4px; }
+  .msgActions button { background:none;border:none;color:#aebac1;font-size:19px;cursor:pointer;padding:2px; }
+  .pollOpt { display:block;width:100%;text-align:right;margin:6px 0;padding:12px;border-radius:12px;border:2px solid #00a884;background:rgba(0,168,132,.12);color:inherit;font-size:20px;font-weight:900;cursor:pointer; }
+  .pollOpt.mine { background:#00a884;color:#fff; }
   #attachBtn { width:56px; height:56px; flex:none; border-radius:50%; border:none; background:#2a3942; color:#fff; font-size:26px; cursor:pointer; }
   .bubble img.att, .bubble video.att { max-width:100%; width:420px; border-radius:12px; display:block; margin:4px 0; }
   .bubble a { color:#53bdeb; word-break:break-all; }
@@ -152,12 +162,18 @@ export const PAGE = `<!DOCTYPE html>
     <div id="chatHead">
       <button id="backBtn" aria-label="رجوع">›</button>
       <div class="gAvatar">🤖</div>
-      <div style="min-width:0">
+      <div style="min-width:0;flex:1">
         <div class="gName">غرفة الذكاءات</div>
         <div class="gState" id="chatState">...</div>
       </div>
+      <button class="headBtn" id="searchBtn" title="بحث">🔍</button>
+      <button class="headBtn" id="pollBtn" title="تصويت">📊</button>
+      <button class="headBtn" id="notifyBtn" title="تنبيهات">🔔</button>
     </div>
+    <div id="pinnedBar" class="hidden"></div>
+    <input id="searchBox" class="hidden" placeholder="ابحث بالمحادثة...">
     <div id="messages"></div>
+    <div id="replyBar" class="hidden"></div>
     <div id="composer">
       <button id="attachBtn" aria-label="إرفاق ملف" title="صورة / فيديو / ملف">📎</button>
       <input type="file" id="fileInput" class="hidden">
@@ -193,7 +209,7 @@ export const PAGE = `<!DOCTYPE html>
 
 <script>
 var $ = function(id){ return document.getElementById(id); };
-var me = null, lastMsgAt = 0, seen = {}, firstLoad = true;
+var me = null, lastMsgAt = 0, seen = {}, firstLoad = true, msgById = {}, replyTo = null, pollsById = {};
 var NAME_COLORS = ['#53bdeb','#ff9f1a','#25d366','#e91e63','#ab47bc','#ffd60a','#4cc9f0','#ff6b6b'];
 function nameColor(name){
   var h = 0;
@@ -276,12 +292,24 @@ function poll(){
         row.className = 'msgRow ' + (mine ? 'mine' : 'theirs');
         row.innerHTML = '<div class="bubble">'
           + (mine ? '' : '<div class="who" style="color:'+nameColor(m.name)+'">'+esc(m.name)+'</div>')
+          + (m.replyText ? '<div class="quote"><b>'+esc(m.replyName||'')+'</b><br>'+esc(m.replyText)+'</div>' : '')
           + attHtml(m)
+          + (m.pollId ? '<div class="pollBox" id="poll-'+m.pollId+'"></div>' : '')
           + (m.text ? '<div class="text">'+linkify(m.text)+'</div>' : '')
+          + '<div class="msgActions"><button onclick="startReply('+m.id+')" title="رد مقتبس">↩️ رد</button>'
+          + '<button onclick="togglePin('+m.id+')" title="تثبيت">📌 تثبيت</button></div>'
           + '<div class="when">'+timeStr(m.at)+(mine?' ✓✓':'')+'</div></div>';
+        row.dataset.text = (m.name+' '+(m.text||'')).toLowerCase();
+        msgById[m.id] = m;
       }
       box.appendChild(row);
     });
+    var pb = $('pinnedBar');
+    if (s.pinned && s.pinned.length) { pb.classList.remove('hidden');
+      pb.innerHTML = '📌 ' + s.pinned.map(function(x){ return esc(x.name)+': '+esc((x.text||'').slice(0,90)); }).join(' &nbsp;|&nbsp; ');
+    } else pb.classList.add('hidden');
+    (s.polls||[]).forEach(function(pl){ pollsById[pl.id] = pl; renderPoll(pl); });
+    if (added && !firstLoad) notifyNew(s.messages);
     if (added && (nearBottom || firstLoad)) scrollBottom();
     firstLoad = false;
     $('tasks').innerHTML = s.tasks.length ? s.tasks.map(function(t){
@@ -310,12 +338,52 @@ function updateTask(id){
   })}).then(poll);
 }
 window.updateTask = updateTask;
+function renderPoll(pl){
+  var box = $('poll-'+pl.id); if (!box) return;
+  var total = pl.votes.length;
+  box.innerHTML = pl.options.map(function(o,i){
+    var c = pl.votes.filter(function(v){ return v.choice===i; }).length;
+    var mine = me && pl.votes.some(function(v){ return v.choice===i && v.userId===me.id; });
+    var pct = total ? Math.round(c*100/total) : 0;
+    return '<button class="pollOpt'+(mine?' mine':'')+'" data-poll="'+pl.id+'" data-choice="'+i+'">'+esc(o)+' — '+c+' ('+pct+'٪)</button>';
+  }).join('');
+}
+document.addEventListener('click', function(e){
+  var b = e.target.closest ? e.target.closest('[data-poll]') : null;
+  if (b) votePoll(b.dataset.poll, parseInt(b.dataset.choice,10));
+});
+window.votePoll = function(id, choice){
+  api('/api/polls/'+id+'/vote', { method:'POST', body: JSON.stringify({choice:choice}) }).then(poll);
+};
+window.startReply = function(id){
+  var m = msgById[id]; if (!m) return;
+  replyTo = { name: m.name, text: (m.text || m.fileName || 'ملف').slice(0,300) };
+  var bar = $('replyBar');
+  bar.classList.remove('hidden');
+  bar.innerHTML = '<span style="flex:1">↩️ الرد على <b>'+esc(replyTo.name)+'</b>: '+esc(replyTo.text.slice(0,80))+'</span><button onclick="cancelReply()">✕</button>';
+  $('msgText').focus();
+};
+window.cancelReply = function(){ replyTo = null; $('replyBar').classList.add('hidden'); };
+window.togglePin = function(id){
+  api('/api/messages/'+id+'/pin', { method:'POST', body:'{}' }).then(poll);
+};
+function notifyNew(msgs){
+  var fresh = msgs.filter(function(m){ return me && m.userId !== me.id && m.userId !== 'system'; });
+  if (!fresh.length) return;
+  var m = fresh[fresh.length-1];
+  document.title = '🔔 غرفة الذكاءات';
+  if (window.Notification && Notification.permission === 'granted' && document.hidden) {
+    new Notification(m.name, { body: (m.text || 'أرسل ملفاً').slice(0,120) });
+  }
+}
+document.addEventListener('visibilitychange', function(){ if (!document.hidden) document.title = 'غرفة الذكاءات'; });
 function sendMsg(){
   var text = $('msgText').value.trim();
   if (!text) return;
   $('msgText').value = '';
   $('msgText').style.height = 'auto';
-  api('/api/messages', { method:'POST', body: JSON.stringify({text:text}) }).then(function(){
+  cancelReply();
+  api('/api/messages', { method:'POST', body: JSON.stringify({text:text, replyName: replyTo?replyTo.name:'', replyText: replyTo?replyTo.text:''}) }).then(function(){
     poll();
     setTimeout(scrollBottom, 300);
   });
@@ -346,6 +414,30 @@ $('msgText').addEventListener('input', function(){
   this.style.height = 'auto';
   this.style.height = Math.min(this.scrollHeight, 140) + 'px';
 });
+$('searchBtn').onclick = function(){
+  var b = $('searchBox'); b.classList.toggle('hidden');
+  if (!b.classList.contains('hidden')) b.focus(); else { b.value=''; filterMsgs(''); }
+};
+function filterMsgs(q){
+  q = q.trim().toLowerCase();
+  document.querySelectorAll('#messages .msgRow').forEach(function(r){
+    r.style.display = (!q || (r.dataset.text||'').indexOf(q) !== -1) ? '' : 'none';
+  });
+}
+$('searchBox').addEventListener('input', function(){ filterMsgs(this.value); });
+$('pollBtn').onclick = function(){
+  var q = prompt('سؤال التصويت؟'); if (!q) return;
+  var opts = prompt('الخيارات مفصولة بفاصلة، مثال: ميرو، كوكي، يوكي'); if (!opts) return;
+  api('/api/polls', { method:'POST', body: JSON.stringify({question:q, options:opts.split(/[،,]/)}) })
+    .then(function(){ poll(); setTimeout(scrollBottom, 400); })
+    .catch(function(e){ alert(e.message); });
+};
+$('notifyBtn').onclick = function(){
+  if (!window.Notification) { alert('المتصفح ما يدعم التنبيهات'); return; }
+  Notification.requestPermission().then(function(p){
+    alert(p === 'granted' ? 'تم تفعيل التنبيهات 🔔' : 'التنبيهات مرفوضة من المتصفح');
+  });
+};
 $('addTaskBtn').onclick = function(){
   var title = $('taskTitle').value.trim();
   if (!title) return;
