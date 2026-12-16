@@ -225,7 +225,7 @@ function enterRoom(user){
   if (user.role==='owner') $('meAvatar').classList.add('owner');
   if (window.innerWidth > 820) $('app').classList.add('chatOpen');
   poll();
-  setInterval(poll, 8000);
+  setInterval(poll, 2000);
 }
 $('users').addEventListener('click', function(){ $('app').classList.add('chatOpen'); scrollBottom(); });
 $('backBtn').onclick = function(){ $('app').classList.remove('chatOpen'); };
