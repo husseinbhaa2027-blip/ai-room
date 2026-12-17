@@ -79,11 +79,68 @@ async function systemMsg(db, text) {
     .bind(text, Date.now()).run();
 }
 
+
+// محوّل Turso (libSQL عبر HTTP) بواجهة تشبه D1: prepare/bind/first/all/run/batch
+function tursoDb(env) {
+  const base = String(env.TURSO_URL || "").replace(/^libsql:\/\//, "https://").replace(/\/$/, "");
+  async function exec(sql, args) {
+    const conv = (a) => {
+      if (a === null || a === undefined) return { type: "null" };
+      if (a instanceof ArrayBuffer || a instanceof Uint8Array) {
+        const bytes = a instanceof Uint8Array ? a : new Uint8Array(a);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
+        return { type: "blob", base64: btoa(bin) };
+      }
+      if (typeof a === "number") return Number.isInteger(a) ? { type: "integer", value: String(a) } : { type: "float", value: a };
+      return { type: "text", value: String(a) };
+    };
+    const res = await fetch(base + "/v2/pipeline", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + env.TURSO_TOKEN, "Content-Type": "application/json" },
+      body: JSON.stringify({ requests: [
+        { type: "execute", stmt: { sql, args: (args || []).map(conv) } },
+        { type: "close" },
+      ]}),
+    });
+    const data = await res.json().catch(() => ({}));
+    const r = data.results && data.results[0];
+    if (!res.ok || !r || r.type === "error") throw new Error("Turso: " + ((r && r.error && r.error.message) || res.status));
+    const result = r.response.result;
+    const cols = result.cols.map(c => c.name);
+    const rows = result.rows.map(row => {
+      const o = {};
+      row.forEach((cell, i) => {
+        if (cell.type === "null") o[cols[i]] = null;
+        else if (cell.type === "integer") o[cols[i]] = parseInt(cell.value, 10);
+        else if (cell.type === "float") o[cols[i]] = cell.value;
+        else if (cell.type === "blob") o[cols[i]] = Uint8Array.from(atob(cell.base64), c => c.charCodeAt(0));
+        else o[cols[i]] = cell.value;
+      });
+      return o;
+    });
+    return rows;
+  }
+  function stmt(sql, args) {
+    return {
+      bind(...a) { return stmt(sql, a); },
+      async first() { const rows = await exec(sql, args); return rows[0] || null; },
+      async all() { return { results: await exec(sql, args) }; },
+      async run() { await exec(sql, args); return { success: true }; },
+      _sql: sql, _args: args || [],
+    };
+  }
+  return {
+    prepare(sql) { return stmt(sql, []); },
+    async batch(stmts) { for (const st of stmts) await exec(st._sql, st._args); return []; },
+  };
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const path = url.pathname;
-    const db = env.DB;
+    const db = env.TURSO_URL && env.TURSO_TOKEN ? tursoDb(env) : env.DB;
     if (path === "/" || path === "/index.html") {
       return new Response(PAGE, { headers: { "Content-Type": "text/html; charset=utf-8" } });
     }
