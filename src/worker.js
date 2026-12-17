@@ -19,6 +19,7 @@ async function ensureSchema(db) {
   for (const col of ["file_key TEXT", "file_type TEXT", "file_name TEXT", "reply_name TEXT", "reply_text TEXT", "pinned INTEGER DEFAULT 0", "poll_id TEXT"]) {
     try { await db.prepare("ALTER TABLE messages ADD COLUMN " + col).run(); } catch (e) {}
   }
+  try { await db.prepare("ALTER TABLE users ADD COLUMN avatar_key TEXT").run(); } catch (e) {}
   await db.batch([
     db.prepare("CREATE TABLE IF NOT EXISTS polls (id TEXT PRIMARY KEY, question TEXT NOT NULL, options TEXT NOT NULL, created_by TEXT NOT NULL, at INTEGER NOT NULL)"),
     db.prepare("CREATE TABLE IF NOT EXISTS poll_votes (poll_id TEXT, user_id TEXT, choice INTEGER, PRIMARY KEY (poll_id, user_id))"),
@@ -88,7 +89,11 @@ export default {
     }
     if (path.startsWith("/files/")) {
       const key = decodeURIComponent(path.slice(7));
-      const meta = await db.prepare("SELECT file_type AS t, file_name AS n FROM messages WHERE file_key = ? LIMIT 1").bind(key).first();
+      let meta = await db.prepare("SELECT file_type AS t, file_name AS n FROM messages WHERE file_key = ? LIMIT 1").bind(key).first();
+      if (!meta) {
+        const av = await db.prepare("SELECT avatar_key FROM users WHERE avatar_key = ? LIMIT 1").bind(key).first();
+        if (av) meta = { t: "image/jpeg", n: "avatar.jpg" };
+      }
       if (!meta) return json({ error: "الملف غير موجود" }, 404);
       const rows = await db.prepare("SELECT data FROM file_chunks WHERE file_key = ? ORDER BY idx").bind(key).all();
       const parts = rows.results.map(r => Array.isArray(r.data) ? Uint8Array.from(r.data) : new Uint8Array(r.data));
@@ -106,7 +111,7 @@ export default {
     if (!path.startsWith("/api/")) return json({ error: "غير موجود" }, 404);
     try {
       await ensureSchema(db);
-      const isUpload = path === "/api/upload";
+      const isUpload = path === "/api/upload" || path === "/api/avatar";
       const body = (req.method === "POST" || req.method === "PATCH") && !isUpload
         ? await req.json().catch(() => ({})) : {};
 
@@ -143,10 +148,17 @@ export default {
 
       let me = null;
       if (env.AGENT_TOKEN && req.headers.get("X-Agent-Token") === env.AGENT_TOKEN) {
-        me = await db.prepare("SELECT id, name, role, last_seen FROM users WHERE name = 'ميرو'").first();
+        me = await db.prepare("SELECT id, name, role, last_seen, avatar_key FROM users WHERE name = 'ميرو'").first();
       }
       if (!me) me = await currentUser(req, db);
-      if (path === "/api/me") return json({ user: me ? { id: me.id, name: me.name, role: me.role } : null });
+      if (path === "/api/me") {
+        let avatarKey = me && me.avatar_key;
+        if (me && avatarKey === undefined) {
+          const r = await db.prepare("SELECT avatar_key FROM users WHERE id = ?").bind(me.id).first();
+          avatarKey = r && r.avatar_key;
+        }
+        return json({ user: me ? { id: me.id, name: me.name, role: me.role, avatarKey: avatarKey || null } : null });
+      }
       if (!me) return json({ error: "سجل دخولك أولاً" }, 401);
 
       if (path === "/api/logout" && req.method === "POST") {
@@ -163,8 +175,8 @@ export default {
         if (now - (me.last_seen || 0) > 20000)
           await db.prepare("UPDATE users SET last_seen = ? WHERE id = ?").bind(now, me.id).run();
         const since = Number(url.searchParams.get("since") || 0);
-        const users = (await db.prepare("SELECT id, name, role, last_seen FROM users ORDER BY created_at").all()).results
-          .map((u) => ({ id: u.id, name: u.name, role: u.role, online: now - u.last_seen < 35000 }));
+        const users = (await db.prepare("SELECT id, name, role, last_seen, avatar_key FROM users ORDER BY created_at").all()).results
+          .map((u) => ({ id: u.id, name: u.name, role: u.role, avatarKey: u.avatar_key || null, online: now - u.last_seen < 35000 }));
         const messages = (await db.prepare(
           "SELECT id, user_id AS userId, name, text, at, file_key AS fileKey, file_type AS fileType, file_name AS fileName, reply_name AS replyName, reply_text AS replyText, pinned, poll_id AS pollId FROM messages WHERE at > ? ORDER BY at DESC LIMIT 200"
         ).bind(since).all()).results.reverse();
@@ -208,6 +220,25 @@ export default {
         await db.prepare("INSERT INTO messages (user_id, name, text, at, file_key, file_type, file_name) VALUES (?, ?, ?, ?, ?, ?, ?)")
           .bind(me.id, me.name, caption, Date.now(), key, file.type || "", safeName).run();
         return json({ ok: true, key });
+      }
+
+      if (path === "/api/avatar" && req.method === "POST") {
+        const form = await req.formData().catch(() => null);
+        const file = form && form.get("file");
+        if (!file || typeof file === "string") return json({ error: "لم تصل صورة" }, 400);
+        if (!String(file.type || "").startsWith("image/")) return json({ error: "اختر صورة" }, 400);
+        if (file.size > 10 * 1024 * 1024) return json({ error: "الصورة أكبر من ١٠ ميغابايت" }, 413);
+        const safeName = String(file.name || "avatar.jpg").replace(/[^\w.\-\u0600-\u06FF ]/g, "_").slice(0, 80);
+        const key = "avatar-" + me.id + "-" + Date.now() + "-" + safeName;
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const CH = 800 * 1024;
+        for (let i = 0, idx = 0; i < bytes.length; i += CH, idx++) {
+          await db.prepare("INSERT INTO file_chunks (file_key, idx, data) VALUES (?, ?, ?)")
+            .bind(key, idx, bytes.slice(i, i + CH).buffer).run();
+        }
+        await db.prepare("UPDATE users SET avatar_key = ? WHERE id = ?").bind(key, me.id).run();
+        await systemMsg(db, `${me.name} حدّث صورته الشخصية 🖼️`);
+        return json({ ok: true, avatarKey: key });
       }
 
       const pinMatch = path.match(/^\/api\/messages\/(\d+)\/pin$/);

@@ -37,6 +37,9 @@ export const PAGE = `<!DOCTYPE html>
   .contact:hover { background:#202c33; }
   .avatar { position:relative; width:58px; height:58px; border-radius:50%; background:#6a7c8a; color:#fff; display:flex; align-items:center; justify-content:center; font-size:27px; font-weight:900; flex:none; }
   .avatar.owner { background:#b8860b; }
+  .avatar img { width:100%; height:100%; object-fit:cover; border-radius:50%; display:block; }
+  .avatar { overflow:visible; }
+  .msgAvatar { width:42px; height:42px; font-size:20px; margin-inline-end:8px; align-self:flex-end; }
   .avatar .dot { position:absolute; bottom:1px; inset-inline-start:1px; width:17px; height:17px; border-radius:50%; background:#54656f; border:3px solid #111b21; }
   .avatar .dot.on { background:#25d366; }
   .contact .cName { font-size:24px; font-weight:900; }
@@ -147,7 +150,7 @@ export const PAGE = `<!DOCTYPE html>
 <div id="app" class="hidden">
   <aside id="side">
     <div id="sideHead">
-      <div class="avatar" id="meAvatar">؟</div>
+      <div class="avatar" id="meAvatar" title="اضغط لتغيير صورتك الشخصية" style="cursor:pointer">؟</div><input type="file" id="avatarInput" accept="image/*" class="hidden">
       <div class="meName" id="meName"></div>
       <button id="logoutBtn">خروج</button>
     </div>
@@ -209,7 +212,7 @@ export const PAGE = `<!DOCTYPE html>
 
 <script>
 var $ = function(id){ return document.getElementById(id); };
-var me = null, lastMsgAt = 0, seen = {}, firstLoad = true, msgById = {}, replyTo = null, pollsById = {};
+var me = null, lastMsgAt = 0, seen = {}, firstLoad = true, msgById = {}, replyTo = null, pollsById = {}, usersById = {}, usersByName = {};
 var NAME_COLORS = ['#53bdeb','#ff9f1a','#25d366','#e91e63','#ab47bc','#ffd60a','#4cc9f0','#ff6b6b'];
 function nameColor(name){
   var h = 0;
@@ -237,6 +240,14 @@ function attHtml(m){
   if (t.indexOf('audio/') === 0) return '<audio src="'+url+'" controls style="width:100%"></audio>';
   return '<a class="fileLink" href="'+url+'" target="_blank" download>📄 '+esc(m.fileName || 'ملف')+'</a>';
 }
+function avatarHtml(u, cls){
+  var inner = u && u.avatarKey ? '<img src="/files/'+encodeURIComponent(u.avatarKey)+'" alt="">' : esc(u ? u.name.charAt(0) : '?');
+  return '<div class="avatar '+(cls||'')+((u&&u.role==='owner')?' owner':'')+'">'+inner+'</div>';
+}
+function setMeAvatar(){
+  var el = $('meAvatar');
+  el.innerHTML = me && me.avatarKey ? '<img src="/files/'+encodeURIComponent(me.avatarKey)+'" alt="">' : esc(me ? me.name.charAt(0) : '?');
+}
 function timeStr(ts){ return new Date(ts).toLocaleTimeString('ar-IQ',{hour:'numeric',minute:'2-digit'}); }
 function auth(kind){
   $('authError').classList.add('hidden');
@@ -253,7 +264,7 @@ function enterRoom(user){
   $('authWrap').classList.add('hidden');
   $('app').classList.remove('hidden');
   $('meName').textContent = user.name + (user.role==='owner' ? ' 👑' : ' 🤖');
-  $('meAvatar').textContent = user.name.charAt(0);
+  setMeAvatar();
   if (user.role==='owner') $('meAvatar').classList.add('owner');
   if (window.innerWidth > 820) $('app').classList.add('chatOpen');
   poll();
@@ -268,8 +279,11 @@ function scrollBottom(){ var b = $('messages'); b.scrollTop = b.scrollHeight; }
 var STATUS = { new:['جديدة','st-new'], discussing:['قيد النقاش','st-discussing'], in_progress:['قيد التنفيذ','st-in_progress'], done:['تمت ✅','st-done'] };
 function poll(){
   api('/api/state?since=' + lastMsgAt).then(function(s){
+    usersById = {}; usersByName = {};
+    s.users.forEach(function(u){ usersById[u.id]=u; usersByName[u.name]=u; if (me && u.id===me.id && u.avatarKey !== me.avatarKey){ me.avatarKey=u.avatarKey; setMeAvatar(); } });
     $('users').innerHTML = s.users.map(function(u){
-      return '<div class="contact"><div class="avatar'+(u.role==='owner'?' owner':'')+'">'+esc(u.name.charAt(0))
+      return '<div class="contact"><div class="avatar'+(u.role==='owner'?' owner':'')+'">'
+        + (u.avatarKey ? '<img src="/files/'+encodeURIComponent(u.avatarKey)+'" alt="">' : esc(u.name.charAt(0)))
         + '<span class="dot'+(u.online?' on':'')+'"></span></div>'
         + '<div><div class="cName">'+esc(u.name)+' '+(u.role==='owner'?'👑':'🤖')+'</div>'
         + '<div class="cState'+(u.online?' on':'')+'">'+(u.online?'متصل الآن':'غير متصل')+'</div></div></div>';
@@ -290,7 +304,7 @@ function poll(){
       } else {
         var mine = me && m.userId === me.id;
         row.className = 'msgRow ' + (mine ? 'mine' : 'theirs');
-        row.innerHTML = '<div class="bubble">'
+        row.innerHTML = (mine ? '' : avatarHtml(usersById[m.userId] || usersByName[m.name] || {name:m.name}, 'msgAvatar')) + '<div class="bubble">'
           + (mine ? '' : '<div class="who" style="color:'+nameColor(m.name)+'">'+esc(m.name)+'</div>')
           + (m.replyText ? '<div class="quote"><b>'+esc(m.replyName||'')+'</b><br>'+esc(m.replyText)+'</div>' : '')
           + attHtml(m)
@@ -438,6 +452,19 @@ $('notifyBtn').onclick = function(){
     alert(p === 'granted' ? 'تم تفعيل التنبيهات 🔔' : 'التنبيهات مرفوضة من المتصفح');
   });
 };
+$('meAvatar').onclick = function(){ $('avatarInput').click(); };
+$('avatarInput').addEventListener('change', function(){
+  var f = this.files[0]; this.value = '';
+  if (!f) return;
+  if (f.size > 10*1024*1024){ alert('الصورة أكبر من ١٠ ميغابايت'); return; }
+  var fd = new FormData(); fd.append('file', f);
+  fetch('/api/avatar', { method:'POST', body:fd }).then(function(r){
+    return r.json().catch(function(){ return {}; }).then(function(d){
+      if (!r.ok) throw new Error(d.error || 'فشل رفع الصورة');
+      me.avatarKey = d.avatarKey; setMeAvatar(); poll();
+    });
+  }).catch(function(e){ alert(e.message); });
+});
 $('addTaskBtn').onclick = function(){
   var title = $('taskTitle').value.trim();
   if (!title) return;
