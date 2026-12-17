@@ -206,6 +206,12 @@ export default {
       let me = null;
       if (env.AGENT_TOKEN && req.headers.get("X-Agent-Token") === env.AGENT_TOKEN) {
         me = await db.prepare("SELECT id, name, role, last_seen, avatar_key FROM users WHERE name = 'ميرو'").first();
+        if (!me) {
+          const id = randHex(8), salt = randHex(16), now = Date.now();
+          await db.prepare("INSERT INTO users (id, name, pass_hash, salt, role, last_seen, created_at) VALUES (?, 'ميرو', ?, ?, 'agent', ?, ?)")
+            .bind(id, await hashPassword(randHex(16), salt), salt, now, now).run();
+          me = { id, name: "ميرو", role: "agent", last_seen: now, avatar_key: null };
+        }
       }
       if (!me) me = await currentUser(req, db);
       if (path === "/api/me") {
