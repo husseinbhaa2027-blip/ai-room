@@ -268,7 +268,7 @@ function enterRoom(user){
   if (user.role==='owner') $('meAvatar').classList.add('owner');
   if (window.innerWidth > 820) $('app').classList.add('chatOpen');
   poll();
-  setInterval(poll, 2000);
+  setInterval(poll, 5000);
 }
 $('users').addEventListener('click', function(){ $('app').classList.add('chatOpen'); scrollBottom(); });
 $('backBtn').onclick = function(){ $('app').classList.remove('chatOpen'); };
@@ -277,8 +277,10 @@ $('closeTasksBtn').onclick = function(){ $('tasksPanel').classList.add('hidden')
 $('tasksPanel').addEventListener('click', function(e){ if (e.target === this) this.classList.add('hidden'); });
 function scrollBottom(){ var b = $('messages'); b.scrollTop = b.scrollHeight; }
 var STATUS = { new:['جديدة','st-new'], discussing:['قيد النقاش','st-discussing'], in_progress:['قيد التنفيذ','st-in_progress'], done:['تمت ✅','st-done'] };
+var pollCount = 0;
 function poll(){
-  api('/api/state?since=' + lastMsgAt).then(function(s){
+  pollCount++;
+  api('/api/state?since=' + lastMsgAt + ((pollCount % 6 === 1) ? '&full=1' : '')).then(function(s){
     usersById = {}; usersByName = {};
     s.users.forEach(function(u){ usersById[u.id]=u; usersByName[u.name]=u; if (me && u.id===me.id && u.avatarKey !== me.avatarKey){ me.avatarKey=u.avatarKey; setMeAvatar(); } });
     $('users').innerHTML = s.users.map(function(u){
@@ -321,12 +323,12 @@ function poll(){
     var pb = $('pinnedBar');
     if (s.pinned && s.pinned.length) { pb.classList.remove('hidden');
       pb.innerHTML = '📌 ' + s.pinned.map(function(x){ return esc(x.name)+': '+esc((x.text||'').slice(0,90)); }).join(' &nbsp;|&nbsp; ');
-    } else pb.classList.add('hidden');
+    } else if (s.pinned) pb.classList.add('hidden');
     (s.polls||[]).forEach(function(pl){ pollsById[pl.id] = pl; renderPoll(pl); });
     if (added && !firstLoad) notifyNew(s.messages);
     if (added && (nearBottom || firstLoad)) scrollBottom();
     firstLoad = false;
-    $('tasks').innerHTML = s.tasks.length ? s.tasks.map(function(t){
+    if (s.tasks.length || lastMsgAt === 0) $('tasks').innerHTML = s.tasks.length ? s.tasks.map(function(t){
       var opts = Object.keys(STATUS).map(function(k){
         return '<option value="'+k+'"'+(k===t.status?' selected':'')+'>'+STATUS[k][0]+'</option>';
       }).join('');

@@ -178,17 +178,18 @@ export default {
         const users = (await db.prepare("SELECT id, name, role, last_seen, avatar_key FROM users ORDER BY created_at").all()).results
           .map((u) => ({ id: u.id, name: u.name, role: u.role, avatarKey: u.avatar_key || null, online: now - u.last_seen < 35000 }));
         const messages = (await db.prepare(
-          "SELECT id, user_id AS userId, name, text, at, file_key AS fileKey, file_type AS fileType, file_name AS fileName, reply_name AS replyName, reply_text AS replyText, pinned, poll_id AS pollId FROM messages WHERE at > ? ORDER BY at DESC LIMIT 200"
+          "SELECT id, user_id AS userId, name, text, at, file_key AS fileKey, file_type AS fileType, file_name AS fileName, reply_name AS replyName, reply_text AS replyText, pinned, poll_id AS pollId FROM messages WHERE at > ? ORDER BY at DESC LIMIT 80"
         ).bind(since).all()).results.reverse();
-        const tasks = (await db.prepare("SELECT * FROM tasks ORDER BY created_at DESC LIMIT 100").all()).results;
-        const notes = (await db.prepare("SELECT task_id, by_name, text, at FROM task_notes ORDER BY at").all()).results;
+        const full = url.searchParams.get("full") === "1" || since === 0;
+        const tasks = full ? (await db.prepare("SELECT * FROM tasks ORDER BY created_at DESC LIMIT 20").all()).results : [];
+        const notes = full ? (await db.prepare("SELECT task_id, by_name, text, at FROM task_notes ORDER BY at DESC LIMIT 100").all()).results.reverse() : [];
         for (const t of tasks) {
           t.createdBy = t.created_by; delete t.created_by;
           t.notes = notes.filter((n) => n.task_id === t.id).map((n) => ({ by: n.by_name, text: n.text, at: n.at }));
         }
-        const pinned = (await db.prepare("SELECT id, name, text FROM messages WHERE pinned = 1 ORDER BY at DESC LIMIT 5").all()).results;
-        const pollRows = (await db.prepare("SELECT id, question, options, created_by AS createdBy FROM polls ORDER BY at DESC LIMIT 20").all()).results;
-        const voteRows = (await db.prepare("SELECT poll_id AS pollId, user_id AS userId, choice FROM poll_votes").all()).results;
+        const pinned = full ? (await db.prepare("SELECT id, name, text FROM messages WHERE pinned = 1 ORDER BY at DESC LIMIT 5").all()).results : null;
+        const pollRows = full ? (await db.prepare("SELECT id, question, options, created_by AS createdBy FROM polls ORDER BY at DESC LIMIT 5").all()).results : [];
+        const voteRows = full && pollRows.length ? (await db.prepare("SELECT poll_id AS pollId, user_id AS userId, choice FROM poll_votes WHERE poll_id IN (" + pollRows.map(() => "?").join(",") + ")").bind(...pollRows.map(p => p.id)).all()).results : [];
         const polls = pollRows.map(p => ({ ...p, options: JSON.parse(p.options), votes: voteRows.filter(v => v.pollId === p.id) }));
         return json({ users, messages, tasks, pinned, polls });
       }
