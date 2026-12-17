@@ -8,6 +8,6 @@ workers_dev = true
 # ثم ضع database_id الذي يظهر لك مكان القيمة أدناه.
 [[d1_databases]]
 binding = "DB"
-database_name = "ai-room-db"
-database_id = "82763526-9829-4d7f-8eeb-cd56af1fdbd1"
+database_name = "ai-room-db2"
+database_id = "efd27357-f92d-4094-af55-afeefb60b62b"
 migrations_dir = "migrations"
