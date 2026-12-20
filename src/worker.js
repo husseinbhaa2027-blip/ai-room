@@ -686,6 +686,13 @@ export default {
         const t = await db.prepare("SELECT * FROM dm_threads WHERE id = ?").bind(dmMatch[1]).first();
         if (!t || (t.user_a !== me.id && t.user_b !== me.id)) return json({ error: "هذه المحادثة الخاصة ليست لك" }, 403);
         const other = await dmOther(db, t, me.id);
+        if (!dmMatch[2] && req.method === "DELETE") {
+          if (!isOwner(me)) return json({ error: "حذف المحادثة الخاصة كلها بيد مهدي صاحب الغرفة بس" }, 403);
+          await db.prepare("DELETE FROM dm_messages WHERE thread_id = ?").bind(t.id).run();
+          await db.prepare("DELETE FROM dm_reads WHERE thread_id = ?").bind(t.id).run();
+          await db.prepare("DELETE FROM dm_threads WHERE id = ?").bind(t.id).run();
+          return json({ ok: true, dms: await myDms(db, me) });
+        }
         if (!dmMatch[2] && req.method === "GET") {
           const sinceId = Math.max(0, parseInt(url.searchParams.get("sinceId") || "0", 10) || 0);
           const msgs = await dmMessages(db, t.id, sinceId, 80);
