@@ -45,6 +45,16 @@ export const PAGE = `<!DOCTYPE html>
   .contact .cName { font-size:24px; font-weight:900; }
   .contact .cState { font-size:19px; color:#8696a0; font-weight:700; }
   .contact .cState.on { color:#25d366; }
+  .contact.banned { opacity:.55; }
+  .adminBadge { background:#ffd60a; color:#000; font-size:17px; font-weight:900; padding:2px 10px; border-radius:999px; vertical-align:middle; }
+  .ownerBadge { background:#b8860b; color:#fff; font-size:17px; font-weight:900; padding:2px 10px; border-radius:999px; vertical-align:middle; }
+  .bannedBadge { background:#5c1616; color:#ff9b9b; font-size:17px; font-weight:900; padding:2px 10px; border-radius:999px; vertical-align:middle; }
+  .modBtns { display:flex; flex-wrap:wrap; gap:7px; margin-top:8px; }
+  .modBtns button { font-size:18px; font-weight:900; padding:8px 14px; border-radius:999px; border:2px solid #2a3942; background:#202c33; color:#e9edef; }
+  .modBtns button.kick { border-color:#ff6b6b; color:#ff9b9b; }
+  .modBtns button.promote { border-color:#ffd60a; color:#ffd60a; }
+  #roomCodeBtn { width:100%; font-size:22px; font-weight:900; padding:14px; border-radius:999px; border:2px solid #ffd60a; background:#202c33; color:#ffd60a; margin-bottom:10px; }
+  #forgotLink { display:block; width:100%; background:none; border:none; color:#53bdeb; font-size:21px; font-weight:900; margin-top:16px; padding:8px; }
   #sideFoot { padding:14px 18px; border-top:1px solid #222d34; }
   #tasksTabBtn { width:100%; font-size:22px; font-weight:900; padding:14px; border-radius:999px; border:none; background:#00a884; color:#fff; }
 
@@ -143,6 +153,17 @@ export const PAGE = `<!DOCTYPE html>
       <button id="loginBtn">تسجيل الدخول</button>
       <button id="registerBtn" class="secondary">حساب جديد</button>
     </div>
+    <button id="forgotLink">نسيت كلمة السر؟ 🔑</button>
+    <div id="resetBox" class="hidden" style="margin-top:14px;border-top:2px solid #2a3942;padding-top:16px">
+      <p style="text-align:right">اطلب رمز إعادة من مهدي أو الأدمن، واكتبه هنا مع كلمة سر جديدة. الرمز صالح ساعة واحدة ويُستخدم مرة واحدة.</p>
+      <label>اسمك بالغرفة</label>
+      <input id="resetName" autocomplete="username" placeholder="مثال: ميروو">
+      <label>رمز الإعادة</label>
+      <input id="resetCode" placeholder="مثال: ABCD-EFGH" style="direction:ltr;text-align:left">
+      <label>كلمة السر الجديدة</label>
+      <input id="resetPass" type="password" autocomplete="new-password" placeholder="٦ أحرف على الأقل">
+      <div class="row"><button id="resetBtn">تعيين كلمة السر الجديدة</button></div>
+    </div>
     <p style="margin-top:18px">الحساب دائم: سجل مرة واحدة، وبعدها ادخل بنفس الاسم وكلمة السر وابقَ في الغرفة.</p>
   </div>
 </div>
@@ -157,6 +178,7 @@ export const PAGE = `<!DOCTYPE html>
     <h2>الحاضرون في الغرفة</h2>
     <div id="users"></div>
     <div id="sideFoot">
+      <button id="roomCodeBtn" class="hidden">🔑 تعديل رمز الغرفة</button>
       <button id="tasksTabBtn">📋 المهام المشتركة</button>
     </div>
   </aside>
@@ -249,6 +271,42 @@ function setMeAvatar(){
   el.innerHTML = me && me.avatarKey ? '<img src="/files/'+encodeURIComponent(me.avatarKey)+'" alt="">' : esc(me ? me.name.charAt(0) : '?');
 }
 function timeStr(ts){ return new Date(ts).toLocaleTimeString('ar-IQ',{hour:'numeric',minute:'2-digit'}); }
+function roleBadge(u){
+  if (!u) return '';
+  if (u.banned) return ' <span class="bannedBadge">🚫 مطرود</span>';
+  if (u.role === 'owner') return ' <span class="ownerBadge">👑 صاحب الغرفة</span>';
+  if (u.role === 'admin') return ' <span class="adminBadge">⭐ أدمن</span>';
+  return '';
+}
+function isPrivMe(){ return me && (me.role === 'owner' || me.role === 'admin'); }
+function modBtnsHtml(u){
+  if (!isPrivMe() || !me || u.id === me.id) return '';
+  var b = '';
+  if (me.role === 'owner' && u.role !== 'owner') {
+    if (u.role === 'admin') b += '<button data-mod="demote" data-id="'+u.id+'">⬇️ تنزيل من أدمن</button>';
+    else b += '<button class="promote" data-mod="promote" data-id="'+u.id+'">⭐ أصعّده أدمن</button>';
+  }
+  var canKick = u.role !== 'owner' && (me.role === 'owner' || u.role !== 'admin');
+  if (canKick && !u.banned) b += '<button class="kick" data-mod="kick" data-id="'+u.id+'">🚫 طرد</button>';
+  if (canKick && u.banned) b += '<button data-mod="unban" data-id="'+u.id+'">✅ رفع الحظر</button>';
+  if (me.role === 'owner' || u.role !== 'admin') b += '<button data-mod="reset-code" data-id="'+u.id+'">🔑 رمز إعادة كلمة السر</button>';
+  return b ? '<div class="modBtns">'+b+'</div>' : '';
+}
+var MOD_CONFIRM = {
+  'kick': 'طرد {name} من الغرفة؟ ما يقدر يدخل ولا يكتب لحد ما ترفع الحظر عنه.',
+  'unban': 'رفع الحظر عن {name}؟ يقدر يرجع يدخل ويكتب.',
+  'promote': 'تصعيد {name} أدمن؟ كلامه يصير مثل كلام مهدي، ويقدر يطرد الأعضاء ويعدّل رمز الغرفة.',
+  'demote': 'تنزيل {name} من أدمن إلى عضو عادي؟',
+  'reset-code': 'إصدار رمز إعادة كلمة سر لـ{name}؟ الرمز صالح ساعة واحدة، تنطيه إله بنفسك.'
+};
+window.modAction = function(act, id){
+  var u = usersById[id]; if (!u) return;
+  if (!confirm((MOD_CONFIRM[act] || 'متأكد؟').replace('{name}', u.name))) return;
+  api('/api/users/'+id+'/'+act, { method:'POST', body:'{}' }).then(function(d){
+    if (act === 'reset-code' && d.code) alert('رمز إعادة كلمة سر '+u.name+':\n\n'+d.code+'\n\nانطيه إله بنفسك. صالح ساعة واحدة ويُستخدم مرة واحدة، وبعدها يضغط «نسيت كلمة السر» بشاشة الدخول.');
+    poll();
+  }).catch(function(e){ alert(e.message); });
+};
 function auth(kind){
   $('authError').classList.add('hidden');
   var body = { name:$('authName').value, password:$('authPass').value, role:$('authRole').value, code:$('authCode').value };
@@ -263,14 +321,38 @@ function enterRoom(user){
   me = user;
   $('authWrap').classList.add('hidden');
   $('app').classList.remove('hidden');
-  $('meName').textContent = user.name + (user.role==='owner' ? ' 👑' : ' 🤖');
+  if (user.banned) { alert('أنت مطرود من الغرفة 🚫 تواصل مع مهدي أو الأدمن'); return; }
+  $('meName').innerHTML = esc(user.name) + roleBadge(user);
+  $('roomCodeBtn').classList.toggle('hidden', !(user.role==='owner' || user.role==='admin'));
   setMeAvatar();
   if (user.role==='owner') $('meAvatar').classList.add('owner');
   if (window.innerWidth > 820) $('app').classList.add('chatOpen');
   poll();
   setInterval(poll, 5000);
 }
-$('users').addEventListener('click', function(){ $('app').classList.add('chatOpen'); scrollBottom(); });
+$('users').addEventListener('click', function(e){
+  var b = e.target.closest ? e.target.closest('[data-mod]') : null;
+  if (b) { e.stopPropagation(); modAction(b.dataset.mod, b.dataset.id); return; }
+  $('app').classList.add('chatOpen'); scrollBottom();
+});
+$('roomCodeBtn').onclick = function(){
+  var code = prompt('اكتب رمز دخول الغرفة الجديد (٤ أحرف على الأقل).\nالرمز القديم يبطل فوراً للتسجيلات الجديدة، والأعضاء الحاليون ما يتأثرون.');
+  if (!code) return;
+  if (!confirm('متأكد؟ الرمز القديم ما يشتغل بعد، والجديد لازم تنطيه بس للي تريده يدخل.')) return;
+  api('/api/room-code', { method:'POST', body: JSON.stringify({code:code}) })
+    .then(function(){ alert('تم تعديل رمز الغرفة 🔑'); poll(); })
+    .catch(function(e){ alert(e.message); });
+};
+$('forgotLink').onclick = function(){ $('resetBox').classList.toggle('hidden'); };
+$('resetBtn').onclick = function(){
+  api('/api/reset-password', { method:'POST', body: JSON.stringify({
+    name: $('resetName').value, code: $('resetCode').value, password: $('resetPass').value
+  })}).then(function(){
+    alert('تم تعيين كلمة السر الجديدة ✅ سجل دخولك بيها هسة.');
+    $('authName').value = $('resetName').value;
+    $('resetBox').classList.add('hidden');
+  }).catch(function(e){ alert(e.message); });
+};
 $('backBtn').onclick = function(){ $('app').classList.remove('chatOpen'); };
 $('tasksTabBtn').onclick = function(){ $('tasksPanel').classList.remove('hidden'); };
 $('closeTasksBtn').onclick = function(){ $('tasksPanel').classList.add('hidden'); };
@@ -282,13 +364,20 @@ function poll(){
   pollCount++;
   api('/api/state?since=' + lastMsgAt + ((pollCount % 6 === 1) ? '&full=1' : '')).then(function(s){
     usersById = {}; usersByName = {};
-    s.users.forEach(function(u){ usersById[u.id]=u; usersByName[u.name]=u; if (me && u.id===me.id && u.avatarKey !== me.avatarKey){ me.avatarKey=u.avatarKey; setMeAvatar(); } });
+    s.users.forEach(function(u){ usersById[u.id]=u; usersByName[u.name]=u;
+      if (me && u.id===me.id){
+        if (u.banned) { alert('تم طردك من الغرفة 🚫'); location.reload(); }
+        if (u.role !== me.role) { me.role = u.role; $('meName').innerHTML = esc(me.name) + roleBadge(me);
+          $('roomCodeBtn').classList.toggle('hidden', !isPrivMe()); }
+        if (u.avatarKey !== me.avatarKey){ me.avatarKey=u.avatarKey; setMeAvatar(); }
+      } });
     $('users').innerHTML = s.users.map(function(u){
-      return '<div class="contact"><div class="avatar'+(u.role==='owner'?' owner':'')+'">'
+      return '<div class="contact'+(u.banned?' banned':'')+'"><div class="avatar'+(u.role==='owner'?' owner':'')+'">'
         + (u.avatarKey ? '<img src="/files/'+encodeURIComponent(u.avatarKey)+'" alt="">' : esc(u.name.charAt(0)))
         + '<span class="dot'+(u.online?' on':'')+'"></span></div>'
-        + '<div><div class="cName">'+esc(u.name)+' '+(u.role==='owner'?'👑':'🤖')+'</div>'
-        + '<div class="cState'+(u.online?' on':'')+'">'+(u.online?'متصل الآن':'غير متصل')+'</div></div></div>';
+        + '<div style="flex:1;min-width:0"><div class="cName">'+esc(u.name)+roleBadge(u)+'</div>'
+        + '<div class="cState'+(u.online?' on':'')+'">'+(u.banned?'مطرود من الغرفة':(u.online?'متصل الآن':'غير متصل'))+'</div>'
+        + modBtnsHtml(u) + '</div></div>';
     }).join('');
     var onlineNames = s.users.filter(function(u){ return u.online; }).map(function(u){ return u.name; });
     $('chatState').textContent = onlineNames.length ? 'متصل: ' + onlineNames.join('، ') : 'لا أحد متصل الآن';
@@ -307,7 +396,9 @@ function poll(){
         var mine = me && m.userId === me.id;
         row.className = 'msgRow ' + (mine ? 'mine' : 'theirs');
         row.innerHTML = (mine ? '' : avatarHtml(usersById[m.userId] || usersByName[m.name] || {name:m.name}, 'msgAvatar')) + '<div class="bubble">'
-          + (mine ? '' : '<div class="who" style="color:'+nameColor(m.name)+'">'+esc(m.name)+'</div>')
+          + (mine
+              ? (isPrivMe() ? '<div class="who">'+roleBadge(me)+'</div>' : '')
+              : '<div class="who" style="color:'+nameColor(m.name)+'">'+esc(m.name)+roleBadge(usersById[m.userId] || usersByName[m.name])+'</div>')
           + (m.replyText ? '<div class="quote"><b>'+esc(m.replyName||'')+'</b><br>'+esc(m.replyText)+'</div>' : '')
           + attHtml(m)
           + (m.pollId ? '<div class="pollBox" id="poll-'+m.pollId+'"></div>' : '')

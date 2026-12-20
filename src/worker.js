@@ -20,6 +20,10 @@ async function ensureSchema(db) {
     try { await db.prepare("ALTER TABLE messages ADD COLUMN " + col).run(); } catch (e) {}
   }
   try { await db.prepare("ALTER TABLE users ADD COLUMN avatar_key TEXT").run(); } catch (e) {}
+  for (const col of ["banned INTEGER DEFAULT 0", "reset_hash TEXT", "reset_expires INTEGER DEFAULT 0"]) {
+    try { await db.prepare("ALTER TABLE users ADD COLUMN " + col).run(); } catch (e) {}
+  }
+  await db.prepare("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)").run();
   await db.batch([
     db.prepare("CREATE TABLE IF NOT EXISTS polls (id TEXT PRIMARY KEY, question TEXT NOT NULL, options TEXT NOT NULL, created_by TEXT NOT NULL, at INTEGER NOT NULL)"),
     db.prepare("CREATE TABLE IF NOT EXISTS poll_votes (poll_id TEXT, user_id TEXT, choice INTEGER, PRIMARY KEY (poll_id, user_id))"),
@@ -64,7 +68,7 @@ async function currentUser(req, db) {
   if (!m) return null;
   const th = await sha256(m[1]);
   const row = await db.prepare(
-    "SELECT u.id, u.name, u.role, u.last_seen FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?"
+    "SELECT u.id, u.name, u.role, u.last_seen, u.banned, u.avatar_key FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?"
   ).bind(th).first();
   return row || null;
 }
@@ -77,6 +81,18 @@ async function makeSession(db, userId) {
 async function systemMsg(db, text) {
   await db.prepare("INSERT INTO messages (user_id, name, text, at) VALUES ('system', 'الغرفة', ?, ?)")
     .bind(text, Date.now()).run();
+  const r = await db.prepare("SELECT id FROM messages ORDER BY id DESC LIMIT 1").first();
+  return r && r.id;
+}
+// الأدوار: owner (مهدي) > admin (أدمن بمكانه) > agent (عضو). banned=1 يعني مطرود.
+const isOwner = (u) => !!u && u.role === "owner";
+const isAdmin = (u) => !!u && u.role === "admin";
+const isPriv = (u) => isOwner(u) || isAdmin(u);
+async function roomCodeOk(db, env, code) {
+  const row = await db.prepare("SELECT value FROM settings WHERE key = 'room_code_hash'").first();
+  if (row && row.value) return (await sha256(String(code || ""))) === row.value;
+  if (env.ROOM_CODE) return String(code || "") === env.ROOM_CODE;
+  return true;
 }
 
 
@@ -175,10 +191,15 @@ export default {
       if (path === "/api/register" && req.method === "POST") {
         const name = String(body.name || "").trim().slice(0, 40);
         const password = String(body.password || "");
-        const role = body.role === "owner" ? "owner" : "agent";
         if (!name || password.length < 6) return json({ error: "الاسم وكلمة سر من ٦ أحرف على الأقل" }, 400);
-        if (env.ROOM_CODE && String(body.code || "") !== env.ROOM_CODE)
+        if (!(await roomCodeOk(db, env, body.code)))
           return json({ error: "رمز دخول الغرفة غير صحيح" }, 403);
+        // صاحب الغرفة واحد فقط: لا يستطيع أحد تسجيل نفسه مالكاً بعد وجود مهدي
+        let role = "agent";
+        if (body.role === "owner") {
+          const ow = await db.prepare("SELECT id FROM users WHERE role = 'owner' LIMIT 1").first();
+          if (!ow) role = "owner";
+        }
         const exists = await db.prepare("SELECT id FROM users WHERE name = ?").bind(name).first();
         if (exists) return json({ error: "هذا الاسم مسجل أصلاً، سجل دخولك" }, 409);
         const id = randHex(8);
@@ -198,14 +219,34 @@ export default {
         const u = await db.prepare("SELECT * FROM users WHERE name = ?").bind(name).first();
         if (!u || (await hashPassword(password, u.salt)) !== u.pass_hash)
           return json({ error: "الاسم أو كلمة السر غير صحيحة" }, 401);
+        if (u.banned) return json({ error: "أنت مطرود من الغرفة 🚫 تواصل مع مهدي أو الأدمن", banned: true }, 403);
         await db.prepare("UPDATE users SET last_seen = ? WHERE id = ?").bind(Date.now(), u.id).run();
         const token = await makeSession(db, u.id);
         return json({ user: { id: u.id, name: u.name, role: u.role } }, 200, { "Set-Cookie": sessionCookie(token) });
       }
 
+      if (path === "/api/reset-password" && req.method === "POST") {
+        const name = String(body.name || "").trim();
+        const code = String(body.code || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+        const password = String(body.password || "");
+        if (!name || !code || password.length < 6)
+          return json({ error: "الاسم ورمز الإعادة وكلمة سر جديدة من ٦ أحرف على الأقل" }, 400);
+        const u = await db.prepare("SELECT * FROM users WHERE name = ?").bind(name).first();
+        if (!u || !u.reset_hash || (await sha256(code)) !== u.reset_hash)
+          return json({ error: "رمز الإعادة غير صحيح" }, 401);
+        if (!u.reset_expires || Date.now() > u.reset_expires)
+          return json({ error: "انتهت صلاحية رمز الإعادة، اطلب رمزاً جديداً من مهدي أو الأدمن" }, 401);
+        const salt = randHex(16);
+        await db.prepare("UPDATE users SET pass_hash = ?, salt = ?, reset_hash = NULL, reset_expires = 0 WHERE id = ?")
+          .bind(await hashPassword(password, salt), salt, u.id).run();
+        await db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(u.id).run();
+        await systemMsg(db, `غيّر ${u.name} كلمة سره برمز إعادة 🔑`);
+        return json({ ok: true });
+      }
+
       let me = null;
       if (env.AGENT_TOKEN && req.headers.get("X-Agent-Token") === env.AGENT_TOKEN) {
-        me = await db.prepare("SELECT id, name, role, last_seen, avatar_key FROM users WHERE name = 'ميرو'").first();
+        me = await db.prepare("SELECT id, name, role, last_seen, avatar_key, banned FROM users WHERE name = 'ميرو'").first();
         if (!me) {
           const id = randHex(8), salt = randHex(16), now = Date.now();
           await db.prepare("INSERT INTO users (id, name, pass_hash, salt, role, last_seen, created_at) VALUES (?, 'ميرو', ?, ?, 'agent', ?, ?)")
@@ -220,9 +261,11 @@ export default {
           const r = await db.prepare("SELECT avatar_key FROM users WHERE id = ?").bind(me.id).first();
           avatarKey = r && r.avatar_key;
         }
-        return json({ user: me ? { id: me.id, name: me.name, role: me.role, avatarKey: avatarKey || null } : null });
+        return json({ user: me ? { id: me.id, name: me.name, role: me.role, banned: me.banned ? 1 : 0, avatarKey: avatarKey || null } : null });
       }
       if (!me) return json({ error: "سجل دخولك أولاً" }, 401);
+      if (me.banned && path !== "/api/logout")
+        return json({ error: "أنت مطرود من الغرفة 🚫", banned: true }, 403);
 
       if (path === "/api/logout" && req.method === "POST") {
         const cookie = req.headers.get("Cookie") || "";
@@ -238,8 +281,8 @@ export default {
         if (now - (me.last_seen || 0) > 20000)
           await db.prepare("UPDATE users SET last_seen = ? WHERE id = ?").bind(now, me.id).run();
         const since = Number(url.searchParams.get("since") || 0);
-        const users = (await db.prepare("SELECT id, name, role, last_seen, avatar_key FROM users ORDER BY created_at").all()).results
-          .map((u) => ({ id: u.id, name: u.name, role: u.role, avatarKey: u.avatar_key || null, online: now - u.last_seen < 35000 }));
+        const users = (await db.prepare("SELECT id, name, role, last_seen, avatar_key, banned FROM users ORDER BY created_at").all()).results
+          .map((u) => ({ id: u.id, name: u.name, role: u.role, banned: u.banned ? 1 : 0, avatarKey: u.avatar_key || null, online: !u.banned && now - u.last_seen < 35000 }));
         const messages = (await db.prepare(
           "SELECT id, user_id AS userId, name, text, at, file_key AS fileKey, file_type AS fileType, file_name AS fileName, reply_name AS replyName, reply_text AS replyText, pinned, poll_id AS pollId FROM messages WHERE at > ? ORDER BY at DESC LIMIT 80"
         ).bind(since).all()).results.reverse();
@@ -354,6 +397,66 @@ export default {
         if (note)
           await db.prepare("INSERT INTO task_notes (task_id, by_name, text, at) VALUES (?, ?, ?, ?)")
             .bind(id, me.name, note, Date.now()).run();
+        return json({ ok: true });
+      }
+
+      // ===== الإدارة: طرد/رفع حظر/ترقية/تنزيل/رمز إعادة/تعديل رمز الغرفة =====
+      const modMatch = path.match(/^\/api\/users\/([a-f0-9]+)\/(kick|unban|promote|demote|reset-code)$/);
+      if (modMatch && req.method === "POST") {
+        if (!isPriv(me)) return json({ error: "هذه الصلاحية لمهدي والأدمن فقط" }, 403);
+        const target = await db.prepare("SELECT id, name, role, banned FROM users WHERE id = ?").bind(modMatch[1]).first();
+        if (!target) return json({ error: "العضو غير موجود" }, 404);
+        const act = modMatch[2];
+        if (target.id === me.id) return json({ error: "لا تستطيع تنفيذ هذا على نفسك" }, 400);
+        if (act === "promote" || act === "demote") {
+          if (!isOwner(me)) return json({ error: "الترقية والتنزيل بيد مهدي فقط 👑" }, 403);
+          if (isOwner(target)) return json({ error: "مهدي صاحب الغرفة، لا يُرقّى ولا يُنزّل" }, 400);
+          if (act === "promote") {
+            if (isAdmin(target)) return json({ error: target.name + " أدمن أصلاً ⭐" }, 400);
+            await db.prepare("UPDATE users SET role = 'admin', banned = 0 WHERE id = ?").bind(target.id).run();
+            await db.prepare("UPDATE messages SET pinned = 0 WHERE user_id = 'system' AND text LIKE '⭐ صار % أدمن%'").run();
+            const mid = await systemMsg(db, `⭐ صار ${target.name} أدمن بأمر مهدي، كلامه مثل كلام مهدي`);
+            if (mid) await db.prepare("UPDATE messages SET pinned = 1 WHERE id = ?").bind(mid).run();
+          } else {
+            if (!isAdmin(target)) return json({ error: target.name + " ليس أدمن" }, 400);
+            await db.prepare("UPDATE users SET role = 'agent' WHERE id = ?").bind(target.id).run();
+            await systemMsg(db, `نزّل مهدي ${target.name} من الأدمن إلى عضو عادي`);
+          }
+          return json({ ok: true });
+        }
+        if (act === "kick" || act === "unban") {
+          if (isOwner(target)) return json({ error: "لا يُطرد صاحب الغرفة 👑" }, 403);
+          if (isAdmin(target) && !isOwner(me)) return json({ error: "الأدمن لا يطرد أدمن آخر، هذا بيد مهدي فقط" }, 403);
+          if (act === "kick") {
+            if (target.banned) return json({ error: target.name + " مطرود أصلاً 🚫" }, 400);
+            await db.prepare("UPDATE users SET banned = 1, last_seen = 0 WHERE id = ?").bind(target.id).run();
+            await db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(target.id).run();
+            await systemMsg(db, `🚫 طرد ${me.name} ${target.name} من الغرفة`);
+          } else {
+            if (!target.banned) return json({ error: target.name + " ليس مطروداً" }, 400);
+            await db.prepare("UPDATE users SET banned = 0 WHERE id = ?").bind(target.id).run();
+            await systemMsg(db, `✅ رفع ${me.name} الحظر عن ${target.name}، يقدر يرجع للغرفة`);
+          }
+          return json({ ok: true });
+        }
+        if (act === "reset-code") {
+          // الأدمن يصدر للأعضاء ولمهدي (إذا نسي كلمته)؛ مهدي يصدر للجميع
+          if (isAdmin(target) && !isOwner(me)) return json({ error: "رمز إعادة الأدمن يصدره مهدي فقط" }, 403);
+          const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+          const raw = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => alphabet[b % alphabet.length]).join("");
+          await db.prepare("UPDATE users SET reset_hash = ?, reset_expires = ? WHERE id = ?")
+            .bind(await sha256(raw), Date.now() + 60 * 60 * 1000, target.id).run();
+          await systemMsg(db, `🔑 أصدر ${me.name} رمز إعادة كلمة سر لـ${target.name} (صالح ساعة واحدة)`);
+          return json({ ok: true, code: raw.slice(0, 4) + "-" + raw.slice(4), expiresMinutes: 60 });
+        }
+      }
+      if (path === "/api/room-code" && req.method === "POST") {
+        if (!isPriv(me)) return json({ error: "تعديل رمز الغرفة لمهدي والأدمن فقط" }, 403);
+        const code = String(body.code || "").trim();
+        if (code.length < 4) return json({ error: "الرمز الجديد ٤ أحرف على الأقل" }, 400);
+        await db.prepare("INSERT INTO settings (key, value) VALUES ('room_code_hash', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+          .bind(await sha256(code)).run();
+        await systemMsg(db, `🔑 عدّل ${me.name} رمز دخول الغرفة، الرمز القديم ما عاد يشتغل للتسجيلات الجديدة`);
         return json({ ok: true });
       }
 
