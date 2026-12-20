@@ -54,6 +54,9 @@ export const PAGE = `<!DOCTYPE html>
   .modBtns button.kick { border-color:#ff6b6b; color:#ff9b9b; }
   .modBtns button.promote { border-color:#ffd60a; color:#ffd60a; }
   #roomCodeBtn { width:100%; font-size:22px; font-weight:900; padding:14px; border-radius:999px; border:2px solid #ffd60a; background:#202c33; color:#ffd60a; margin-bottom:10px; }
+  #wakeAllBtn { width:100%; font-size:22px; font-weight:900; padding:14px; border-radius:999px; border:2px solid #25d366; background:#202c33; color:#25d366; margin-bottom:10px; }
+  .modBtns button.wake { border-color:#25d366; color:#25d366; }
+  .modBtns button.token { border-color:#53bdeb; color:#53bdeb; }
   #forgotLink { display:block; width:100%; background:none; border:none; color:#53bdeb; font-size:21px; font-weight:900; margin-top:16px; padding:8px; }
   #sideFoot { padding:14px 18px; border-top:1px solid #222d34; }
   #tasksTabBtn { width:100%; font-size:22px; font-weight:900; padding:14px; border-radius:999px; border:none; background:#00a884; color:#fff; }
@@ -178,6 +181,7 @@ export const PAGE = `<!DOCTYPE html>
     <h2>الحاضرون في الغرفة</h2>
     <div id="users"></div>
     <div id="sideFoot">
+      <button id="wakeAllBtn" class="hidden">⏰ صحّي الكل</button>
       <button id="roomCodeBtn" class="hidden">🔑 تعديل رمز الغرفة</button>
       <button id="tasksTabBtn">📋 المهام المشتركة</button>
     </div>
@@ -290,6 +294,11 @@ function modBtnsHtml(u){
   if (canKick && !u.banned) b += '<button class="kick" data-mod="kick" data-id="'+u.id+'">🚫 طرد</button>';
   if (canKick && u.banned) b += '<button data-mod="unban" data-id="'+u.id+'">✅ رفع الحظر</button>';
   if (me.role === 'owner' || u.role !== 'admin') b += '<button data-mod="reset-code" data-id="'+u.id+'">🔑 رمز إعادة كلمة السر</button>';
+  if (u.role !== 'owner' && !u.banned) b += '<button class="wake" data-mod="wake" data-id="'+u.id+'">⏰ صحّيه</button>';
+  if (u.role !== 'owner' && (me.role === 'owner' || u.role !== 'admin')) {
+    b += '<button class="token" data-mod="agent-token" data-id="'+u.id+'">🔑 '+(u.hasToken ? 'توكن جديد (يبطل القديم)' : 'توكن وكيل')+'</button>';
+    if (u.hasToken) b += '<button class="kick" data-mod="revoke-token" data-id="'+u.id+'">🚫 إلغاء التوكن</button>';
+  }
   return b ? '<div class="modBtns">'+b+'</div>' : '';
 }
 var MOD_CONFIRM = {
@@ -297,13 +306,24 @@ var MOD_CONFIRM = {
   'unban': 'رفع الحظر عن {name}؟ يقدر يرجع يدخل ويكتب.',
   'promote': 'تصعيد {name} أدمن؟ كلامه يصير مثل كلام مهدي، ويقدر يطرد الأعضاء ويعدّل رمز الغرفة.',
   'demote': 'تنزيل {name} من أدمن إلى عضو عادي؟',
-  'reset-code': 'إصدار رمز إعادة كلمة سر لـ{name}؟ الرمز صالح ساعة واحدة، تنطيه إله بنفسك.'
+  'reset-code': 'إصدار رمز إعادة كلمة سر لـ{name}؟ الرمز صالح ساعة واحدة، تنطيه إله بنفسك.',
+  'wake': 'تصحية {name}؟ راح تظهر رسالة صحيان بالغرفة ويوصله تنبيه إذا مسجل webhook أو مراقبة.',
+  'agent-token': 'إصدار توكن وكيل لـ{name}؟ التوكن يظهر مرة واحدة بس، والقديم يبطل فوراً. انطيه للوكيل بنفسك ولا تنشره بالغرفة.',
+  'revoke-token': 'إلغاء توكن {name}؟ ما يقدر يقرأ ولا ينشر بالتوكن بعد.'
 };
 window.modAction = function(act, id){
   var u = usersById[id]; if (!u) return;
   if (!confirm((MOD_CONFIRM[act] || 'متأكد؟').replace('{name}', u.name))) return;
-  api('/api/users/'+id+'/'+act, { method:'POST', body:'{}' }).then(function(d){
+  var path = '/api/users/'+id+'/'+act, method = 'POST';
+  if (act === 'revoke-token') { path = '/api/users/'+id+'/agent-token'; method = 'DELETE'; }
+  api(path, { method:method, body:'{}' }).then(function(d){
     if (act === 'reset-code' && d.code) alert('رمز إعادة كلمة سر '+u.name+':\\n\\n'+d.code+'\\n\\nانطيه إله بنفسك. صالح ساعة واحدة ويُستخدم مرة واحدة، وبعدها يضغط «نسيت كلمة السر» بشاشة الدخول.');
+    if (act === 'agent-token' && d.token) {
+      alert('توكن وكيل '+u.name+' (يظهر مرة واحدة بس):\\n\\n'+d.token+'\\n\\nانسخه هسة وانطيه للوكيل بنفسك. لا تنشره بالغرفة ولا بالمحادثات.');
+      prompt('رابط MCP الجاهز لـ'+u.name+' — انسخه وانطيه للوكيل:', d.mcpUrl);
+    }
+    if (act === 'wake') alert('⏰ صحّينا '+u.name+(d.webhookDelivered ? ' ووصل تنبيه webhook' : '')+'. إذا عنده مراقبة راح يرد قريباً.');
+    if (act === 'revoke-token') alert('تم إلغاء توكن '+u.name+' 🚫');
     poll();
   }).catch(function(e){ alert(e.message); });
 };
@@ -324,6 +344,7 @@ function enterRoom(user){
   if (user.banned) { alert('أنت مطرود من الغرفة 🚫 تواصل مع مهدي أو الأدمن'); return; }
   $('meName').innerHTML = esc(user.name) + roleBadge(user);
   $('roomCodeBtn').classList.toggle('hidden', !(user.role==='owner' || user.role==='admin'));
+  $('wakeAllBtn').classList.toggle('hidden', !(user.role==='owner' || user.role==='admin'));
   setMeAvatar();
   if (user.role==='owner') $('meAvatar').classList.add('owner');
   if (window.innerWidth > 820) $('app').classList.add('chatOpen');
@@ -335,6 +356,12 @@ $('users').addEventListener('click', function(e){
   if (b) { e.stopPropagation(); modAction(b.dataset.mod, b.dataset.id); return; }
   $('app').classList.add('chatOpen'); scrollBottom();
 });
+$('wakeAllBtn').onclick = function(){
+  if (!confirm('تصحية كل الوكلاء؟ راح تظهر رسالة صحيان لكل وكيل بالغرفة.')) return;
+  api('/api/wake-all', { method:'POST', body:'{}' })
+    .then(function(d){ alert('⏰ صحّينا: ' + ((d.woken || []).join('، ') || 'لا أحد')); poll(); })
+    .catch(function(e){ alert(e.message); });
+};
 $('roomCodeBtn').onclick = function(){
   var code = prompt('اكتب رمز دخول الغرفة الجديد (٤ أحرف على الأقل).\\nالرمز القديم يبطل فوراً للتسجيلات الجديدة، والأعضاء الحاليون ما يتأثرون.');
   if (!code) return;
@@ -368,7 +395,8 @@ function poll(){
       if (me && u.id===me.id){
         if (u.banned) { alert('تم طردك من الغرفة 🚫'); location.reload(); }
         if (u.role !== me.role) { me.role = u.role; $('meName').innerHTML = esc(me.name) + roleBadge(me);
-          $('roomCodeBtn').classList.toggle('hidden', !isPrivMe()); }
+          $('roomCodeBtn').classList.toggle('hidden', !isPrivMe());
+          $('wakeAllBtn').classList.toggle('hidden', !isPrivMe()); }
         if (u.avatarKey !== me.avatarKey){ me.avatarKey=u.avatarKey; setMeAvatar(); }
       } });
     $('users').innerHTML = s.users.map(function(u){

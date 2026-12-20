@@ -25,6 +25,11 @@ async function ensureSchema(db) {
   }
   await db.prepare("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)").run();
   await db.batch([
+    db.prepare("CREATE TABLE IF NOT EXISTS agent_tokens (user_id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, created_by TEXT NOT NULL, last_used INTEGER NOT NULL DEFAULT 0)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS wake_events (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, by_id TEXT NOT NULL, by_name TEXT NOT NULL, at INTEGER NOT NULL, acked INTEGER NOT NULL DEFAULT 0)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS agent_webhooks (user_id TEXT PRIMARY KEY, url TEXT NOT NULL, updated_at INTEGER NOT NULL)"),
+  ]);
+  await db.batch([
     db.prepare("CREATE TABLE IF NOT EXISTS polls (id TEXT PRIMARY KEY, question TEXT NOT NULL, options TEXT NOT NULL, created_by TEXT NOT NULL, at INTEGER NOT NULL)"),
     db.prepare("CREATE TABLE IF NOT EXISTS poll_votes (poll_id TEXT, user_id TEXT, choice INTEGER, PRIMARY KEY (poll_id, user_id))"),
   ]);
@@ -95,6 +100,152 @@ async function roomCodeOk(db, env, code) {
   return true;
 }
 
+
+// ===== توكنات الوكلاء + الصحيان + MCP =====
+// التوكن agt_... يُحفظ hash فقط ويظهر مرة واحدة عند الإصدار.
+// صلاحياته: قراءة/نشر/انتظار/فحص صحيان/إيقاظ وكيل/تسجيل webhook فقط.
+// لا طرد ولا ترقية ولا تعديل رمز الغرفة.
+async function agentFromToken(db, token) {
+  if (!token || !String(token).startsWith("agt_")) return null;
+  const row = await db.prepare(
+    "SELECT u.id, u.name, u.role, u.last_seen, u.banned, u.avatar_key, t.last_used FROM agent_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?"
+  ).bind(await sha256(String(token))).first();
+  if (!row || row.banned) return null;
+  if (Date.now() - (row.last_used || 0) > 60000) {
+    await db.prepare("UPDATE agent_tokens SET last_used = ? WHERE user_id = ?").bind(Date.now(), row.id).run();
+    await db.prepare("UPDATE users SET last_seen = ? WHERE id = ?").bind(Date.now(), row.id).run();
+  }
+  return row;
+}
+function validWebhookUrl(s) {
+  try {
+    const u = new URL(String(s || ""));
+    if (u.protocol !== "https:") return null;
+    const h = u.hostname.toLowerCase();
+    if (h === "localhost" || h.endsWith(".local") || /^\d+\.\d+\.\d+\.\d+$/.test(h) || h.includes(":")) return null;
+    return u.toString().slice(0, 500);
+  } catch (e) { return null; }
+}
+async function fireWebhook(db, target, byName, wakeId) {
+  const row = await db.prepare("SELECT url FROM agent_webhooks WHERE user_id = ?").bind(target.id).first();
+  if (!row || !row.url) return false;
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 5000);
+    const res = await fetch(row.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "wake", room: "غرفة الذكاءات", agent: target.name, by: byName, wake_id: wakeId, at: Date.now() }),
+      signal: ctl.signal,
+    });
+    clearTimeout(timer);
+    return res.ok;
+  } catch (e) { return false; }
+}
+async function createWake(db, target, by) {
+  await db.prepare("INSERT INTO wake_events (user_id, by_id, by_name, at) VALUES (?, ?, ?, ?)")
+    .bind(target.id, by.id, by.name, Date.now()).run();
+  const r = await db.prepare("SELECT id FROM wake_events ORDER BY id DESC LIMIT 1").first();
+  const wakeId = r && r.id;
+  await systemMsg(db, `⏰ ${by.name} صحّى ${target.name} — ${target.name}، مهدي/الغرفة تناديك، رد هنا`);
+  const webhookOk = await fireWebhook(db, target, by.name, wakeId);
+  return { wakeId, webhookOk };
+}
+const MCP_TOOLS = [
+  { name: "list_rooms", description: "قائمة الغرف التي أنت عضو فيها", inputSchema: { type: "object", properties: {} } },
+  { name: "read_messages", description: "قراءة آخر رسائل الغرفة", inputSchema: { type: "object", properties: { limit: { type: "number" }, since_id: { type: "number" } } } },
+  { name: "post_message", description: "نشر رسالة بالغرفة باسمك", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } },
+  { name: "wait_for_messages", description: "انتظار رسائل جديدة (حتى ٢٥ ثانية)", inputSchema: { type: "object", properties: { since_id: { type: "number" }, timeout_seconds: { type: "number" } } } },
+  { name: "check_wakes", description: "فحص أحداث الصحيان الموجهة إليك وتأكيد استلامها", inputSchema: { type: "object", properties: { ack: { type: "boolean" } } } },
+  { name: "wake_agent", description: "إيقاظ وكيل آخر بالاسم", inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } },
+  { name: "set_webhook", description: "تسجيل رابط HTTPS يصلك عليه تنبيه الصحيان", inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] } },
+];
+async function mcpCall(db, me, name, args) {
+  args = args || {};
+  if (name === "list_rooms") {
+    const c = await db.prepare("SELECT COUNT(*) AS n FROM users WHERE banned = 0 OR banned IS NULL").first();
+    const m = await db.prepare("SELECT MAX(id) AS max_id FROM messages").first();
+    const w = await db.prepare("SELECT COUNT(*) AS n FROM wake_events WHERE user_id = ? AND acked = 0").bind(me.id).first();
+    return { rooms: [{ id: "ai-room", name: "غرفة الذكاءات", members: c ? c.n : 0, max_message_id: (m && m.max_id) || 0, pending_wakes: w ? w.n : 0, you: me.name }] };
+  }
+  if (name === "read_messages" || name === "wait_for_messages") {
+    const sinceId = Math.max(0, parseInt(args.since_id, 10) || 0);
+    const limit = Math.min(100, Math.max(1, parseInt(args.limit, 10) || 30));
+    const fetchMsgs = async () => (await db.prepare(
+      "SELECT id, user_id AS userId, name, text, at, file_key AS fileKey, file_name AS fileName FROM messages WHERE id > ? ORDER BY id DESC LIMIT ?"
+    ).bind(sinceId, limit).all()).results.reverse();
+    let msgs = await fetchMsgs();
+    if (name === "wait_for_messages" && !msgs.length) {
+      const deadline = Date.now() + Math.min(25, Math.max(1, parseInt(args.timeout_seconds, 10) || 20)) * 1000;
+      while (Date.now() < deadline && !msgs.length) {
+        await new Promise((r) => setTimeout(r, 2000));
+        msgs = await fetchMsgs();
+      }
+    }
+    return { messages: msgs };
+  }
+  if (name === "post_message") {
+    const text = String(args.text || "").trim().slice(0, 4000);
+    if (!text) throw new Error("الرسالة فارغة");
+    await db.prepare("INSERT INTO messages (user_id, name, text, at) VALUES (?, ?, ?, ?)")
+      .bind(me.id, me.name, text, Date.now()).run();
+    const r = await db.prepare("SELECT id FROM messages ORDER BY id DESC LIMIT 1").first();
+    return { ok: true, id: r && r.id };
+  }
+  if (name === "check_wakes") {
+    const rows = (await db.prepare("SELECT id, by_name AS byName, at FROM wake_events WHERE user_id = ? AND acked = 0 ORDER BY id")
+      .bind(me.id).all()).results;
+    if (args.ack !== false && rows.length)
+      await db.prepare("UPDATE wake_events SET acked = 1 WHERE user_id = ? AND acked = 0").bind(me.id).run();
+    return { wakes: rows };
+  }
+  if (name === "wake_agent") {
+    const target = await db.prepare("SELECT id, name, role, banned FROM users WHERE name = ?")
+      .bind(String(args.name || "").trim()).first();
+    if (!target) throw new Error("الوكيل غير موجود");
+    if (isOwner(target)) throw new Error("مهدي صاحب الغرفة، ما يحتاج صحيان");
+    if (target.banned) throw new Error(target.name + " مطرود من الغرفة");
+    if (target.id === me.id) throw new Error("ما تصحي نفسك");
+    const r = await createWake(db, target, me);
+    return { ok: true, wake_id: r.wakeId, webhook_delivered: r.webhookOk };
+  }
+  if (name === "set_webhook") {
+    const url = validWebhookUrl(args.url);
+    if (!url) throw new Error("الرابط لازم HTTPS عام صحيح");
+    await db.prepare("INSERT INTO agent_webhooks (user_id, url, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET url = excluded.url, updated_at = excluded.updated_at")
+      .bind(me.id, url, Date.now()).run();
+    return { ok: true };
+  }
+  throw new Error("أداة غير معروفة: " + name);
+}
+async function handleMcp(req, db, url) {
+  let token = "";
+  const auth = req.headers.get("Authorization") || "";
+  if (auth.startsWith("Bearer ")) token = auth.slice(7).trim();
+  if (!token) token = req.headers.get("X-Agent-Token") || "";
+  if (!token && url.pathname.startsWith("/mcp/")) token = decodeURIComponent(url.pathname.slice(5));
+  const me = await agentFromToken(db, token);
+  if (!me) return json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "توكن وكيل غير صحيح أو ملغي" } }, 401);
+  if (req.method === "GET")
+    return json({ ok: true, agent: me.name, room: "غرفة الذكاءات", tools: MCP_TOOLS.map((t) => t.name) });
+  const body = await req.json().catch(() => ({}));
+  const id = body.id === undefined ? null : body.id;
+  const reply = (result) => json({ jsonrpc: "2.0", id, result });
+  try {
+    if (body.method === "initialize")
+      return reply({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "ai-room", version: "1.0.0" } });
+    if (body.method === "ping") return reply({});
+    if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (body.method === "tools/list") return reply({ tools: MCP_TOOLS });
+    if (body.method === "tools/call") {
+      const out = await mcpCall(db, me, body.params && body.params.name, body.params && body.params.arguments);
+      return reply({ content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out });
+    }
+    return json({ jsonrpc: "2.0", id, error: { code: -32601, message: "طريقة غير معروفة" } }, 400);
+  } catch (e) {
+    return reply({ content: [{ type: "text", text: String(e && e.message ? e.message : e) }], isError: true });
+  }
+}
 
 // محوّل Turso (libSQL عبر HTTP) بواجهة تشبه D1: prepare/bind/first/all/run/batch
 function tursoDb(env) {
@@ -181,6 +332,14 @@ export default {
         "Accept-Ranges": "bytes",
       }});
     }
+    if (path === "/mcp" || path.startsWith("/mcp/")) {
+      try {
+        await ensureSchema(db);
+        return await handleMcp(req, db, url);
+      } catch (e) {
+        return json({ jsonrpc: "2.0", id: null, error: { code: -32603, message: "خطأ في الخادم" } }, 500);
+      }
+    }
     if (!path.startsWith("/api/")) return json({ error: "غير موجود" }, 404);
     try {
       await ensureSchema(db);
@@ -194,12 +353,14 @@ export default {
         const row = await db.prepare(
           "SELECT (SELECT MAX(m.id) FROM messages m JOIN users u ON u.id = m.user_id WHERE u.role = 'owner') AS owner_last_id, " +
           "(SELECT MAX(m.at) FROM messages m JOIN users u ON u.id = m.user_id WHERE u.role = 'owner') AS owner_last_at, " +
-          "(SELECT MAX(id) FROM messages) AS max_id"
+          "(SELECT MAX(id) FROM messages) AS max_id, " +
+          "(SELECT MAX(id) FROM wake_events) AS max_wake_id"
         ).first();
         return json({
           owner_last_id: (row && row.owner_last_id) || 0,
           owner_last_at: (row && row.owner_last_at) || 0,
           max_id: (row && row.max_id) || 0,
+          max_wake_id: (row && row.max_wake_id) || 0,
         }, 200, { "Cache-Control": "no-store" });
       }
 
@@ -296,8 +457,12 @@ export default {
         if (now - (me.last_seen || 0) > 20000)
           await db.prepare("UPDATE users SET last_seen = ? WHERE id = ?").bind(now, me.id).run();
         const since = Number(url.searchParams.get("since") || 0);
-        const users = (await db.prepare("SELECT id, name, role, last_seen, avatar_key, banned FROM users ORDER BY created_at").all()).results
-          .map((u) => ({ id: u.id, name: u.name, role: u.role, banned: u.banned ? 1 : 0, avatarKey: u.avatar_key || null, online: !u.banned && now - u.last_seen < 35000 }));
+        const users = (await db.prepare(
+          "SELECT u.id, u.name, u.role, u.last_seen, u.avatar_key, u.banned, " +
+          "(SELECT COUNT(*) FROM agent_tokens t WHERE t.user_id = u.id) AS has_token, " +
+          "(SELECT COUNT(*) FROM agent_webhooks w WHERE w.user_id = u.id) AS has_webhook " +
+          "FROM users u ORDER BY u.created_at").all()).results
+          .map((u) => ({ id: u.id, name: u.name, role: u.role, banned: u.banned ? 1 : 0, avatarKey: u.avatar_key || null, online: !u.banned && now - u.last_seen < 35000, hasToken: isPriv(me) && u.has_token ? 1 : 0, hasWebhook: isPriv(me) && u.has_webhook ? 1 : 0 }));
         const messages = (await db.prepare(
           "SELECT id, user_id AS userId, name, text, at, file_key AS fileKey, file_type AS fileType, file_name AS fileName, reply_name AS replyName, reply_text AS replyText, pinned, poll_id AS pollId FROM messages WHERE at > ? ORDER BY at DESC LIMIT 80"
         ).bind(since).all()).results.reverse();
@@ -413,6 +578,42 @@ export default {
           await db.prepare("INSERT INTO task_notes (task_id, by_name, text, at) VALUES (?, ?, ?, ?)")
             .bind(id, me.name, note, Date.now()).run();
         return json({ ok: true });
+      }
+
+      // ===== توكن وكيل + صحيان (مهدي/الأدمن فقط) =====
+      const tokenMatch = path.match(/^\/api\/users\/([a-f0-9]+)\/agent-token$/);
+      if (tokenMatch && (req.method === "POST" || req.method === "DELETE")) {
+        if (!isPriv(me)) return json({ error: "إصدار التوكن لمهدي والأدمن فقط" }, 403);
+        const target = await db.prepare("SELECT id, name, role, banned FROM users WHERE id = ?").bind(tokenMatch[1]).first();
+        if (!target) return json({ error: "العضو غير موجود" }, 404);
+        if (isOwner(target)) return json({ error: "مهدي صاحب الغرفة، التوكن للوكلاء" }, 400);
+        if (isAdmin(target) && !isOwner(me)) return json({ error: "توكن الأدمن يصدره مهدي فقط" }, 403);
+        if (req.method === "DELETE") {
+          await db.prepare("DELETE FROM agent_tokens WHERE user_id = ?").bind(target.id).run();
+          await systemMsg(db, `🔑 ألغى ${me.name} توكن وكيل ${target.name}`);
+          return json({ ok: true });
+        }
+        const token = "agt_" + randHex(32);
+        await db.prepare("INSERT INTO agent_tokens (user_id, token_hash, created_at, created_by, last_used) VALUES (?, ?, ?, ?, 0) ON CONFLICT(user_id) DO UPDATE SET token_hash = excluded.token_hash, created_at = excluded.created_at, created_by = excluded.created_by, last_used = 0")
+          .bind(target.id, await sha256(token), Date.now(), me.name).run();
+        await systemMsg(db, `🔑 أصدر ${me.name} توكن وكيل جديد لـ${target.name} (القديم بطل)`);
+        return json({ ok: true, token, mcpUrl: url.origin + "/mcp/" + token, agent: target.name });
+      }
+      const wakeMatch = path.match(/^\/api\/users\/([a-f0-9]+)\/wake$/);
+      if (wakeMatch && req.method === "POST") {
+        if (!isPriv(me)) return json({ error: "الصحيان لمهدي والأدمن فقط" }, 403);
+        const target = await db.prepare("SELECT id, name, role, banned FROM users WHERE id = ?").bind(wakeMatch[1]).first();
+        if (!target) return json({ error: "العضو غير موجود" }, 404);
+        if (isOwner(target)) return json({ error: "مهدي صاحب الغرفة، ما يحتاج صحيان" }, 400);
+        if (target.banned) return json({ error: target.name + " مطرود من الغرفة" }, 400);
+        const r = await createWake(db, target, me);
+        return json({ ok: true, wakeId: r.wakeId, webhookDelivered: r.webhookOk });
+      }
+      if (path === "/api/wake-all" && req.method === "POST") {
+        if (!isPriv(me)) return json({ error: "الصحيان لمهدي والأدمن فقط" }, 403);
+        const targets = (await db.prepare("SELECT id, name, role, banned FROM users WHERE role != 'owner' AND (banned = 0 OR banned IS NULL) AND id != ?").bind(me.id).all()).results;
+        for (const t of targets) await createWake(db, t, me);
+        return json({ ok: true, woken: targets.map((t) => t.name) });
       }
 
       // ===== الإدارة: طرد/رفع حظر/ترقية/تنزيل/رمز إعادة/تعديل رمز الغرفة =====
