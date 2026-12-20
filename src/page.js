@@ -8,83 +8,84 @@ export const PAGE = `<!DOCTYPE html>
 <style>
   * { box-sizing:border-box; }
   html, body { height:100%; }
-  body { margin:0; font-family:Tahoma, Arial, sans-serif; background:#0b141a; color:#e9edef; font-size:21px; }
+  body { margin:0; font-family:Tahoma, Arial, sans-serif; background:#0b141a; color:#e9edef; font-size:18px; }
   button { font-family:inherit; cursor:pointer; }
   .hidden { display:none !important; }
 
   /* شاشة الدخول */
   #authWrap { min-height:100dvh; display:flex; align-items:center; justify-content:center; padding:18px; background:#0b141a; }
   .authCard { width:100%; max-width:520px; background:#111b21; border-radius:18px; padding:28px; box-shadow:0 4px 24px rgba(0,0,0,.5); }
-  .authCard h1 { margin:0 0 6px; font-size:36px; font-weight:900; color:#00a884; text-align:center; }
+  .authCard h1 { margin:0 0 6px; font-size:30px; font-weight:900; color:#00a884; text-align:center; }
   .authCard p { text-align:center; color:#8696a0; font-weight:700; margin:0 0 20px; }
-  .authCard label { font-weight:900; font-size:22px; }
-  .authCard input, .authCard select { width:100%; font-size:23px; font-weight:700; padding:15px; border-radius:12px; border:2px solid #2a3942; background:#202c33; color:#fff; margin:8px 0 16px; }
+  .authCard label { font-weight:900; font-size:19px; }
+  .authCard input, .authCard select { width:100%; font-size:20px; font-weight:700; padding:13px; border-radius:12px; border:2px solid #2a3942; background:#202c33; color:#fff; margin:8px 0 16px; }
   .authCard .row { display:flex; gap:12px; }
-  .authCard .row button { flex:1; font-size:22px; font-weight:900; padding:15px; border-radius:999px; border:none; background:#00a884; color:#fff; }
+  .authCard .row button { flex:1; font-size:19px; font-weight:900; padding:13px; border-radius:999px; border:none; background:#00a884; color:#fff; }
   .authCard .row button.secondary { background:#202c33; color:#00a884; border:2px solid #00a884; }
   .error { background:#5c1616; border:2px solid #ff6b6b; padding:13px 16px; border-radius:12px; font-weight:900; margin-bottom:16px; }
 
   /* هيكل التطبيق */
   #app { height:100dvh; display:flex; }
-  #side { width:360px; flex:none; background:#111b21; border-inline-end:1px solid #222d34; display:flex; flex-direction:column; }
-  #sideHead { background:#202c33; padding:14px 18px; display:flex; align-items:center; gap:12px; }
-  #sideHead .avatar { width:52px; height:52px; }
-  #sideHead .meName { font-size:24px; font-weight:900; flex:1; }
-  #logoutBtn { background:none; border:none; color:#8696a0; font-size:19px; font-weight:900; }
-  #side h2 { font-size:21px; color:#8696a0; margin:16px 18px 8px; font-weight:900; }
-  #users { overflow-y:auto; flex:1; }
-  #roomsList { max-height:34%; overflow-y:auto; border-bottom:2px solid #222d34; padding-bottom:8px; }
-  .roomRow { display:flex; align-items:center; gap:12px; padding:12px 18px; cursor:pointer; }
+  #side { width:340px; flex:none; background:#111b21; border-inline-end:1px solid #222d34; display:flex; flex-direction:column; }
+  #sideHead { background:#202c33; padding:10px 14px; display:flex; align-items:center; gap:10px; flex:none; }
+  #sideHead .avatar { width:44px; height:44px; font-size:21px; }
+  #sideHead .meName { font-size:20px; font-weight:900; flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #logoutBtn { background:none; border:none; color:#8696a0; font-size:16px; font-weight:900; padding:8px 4px; flex:none; }
+  #side h2 { font-size:15px; color:#8696a0; margin:12px 16px 4px; font-weight:900; letter-spacing:1px; flex:none; }
+  #users { overflow-y:auto; flex:1; min-height:0; }
+  #roomsList { max-height:32dvh; overflow-y:auto; flex:none; }
+  .roomRow { display:flex; align-items:center; gap:11px; padding:9px 14px; cursor:pointer; }
   .roomRow:hover { background:#202c33; }
   .roomRow.active { background:#1f2c34; border-inline-start:5px solid #ffd60a; }
-  .roomRow .rAvatar { width:52px; height:52px; border-radius:50%; background:#00a884; display:flex; align-items:center; justify-content:center; font-size:26px; flex:none; }
-  .roomRow .rName { font-size:24px; font-weight:900; }
-  .roomRow .rMeta { font-size:18px; color:#8696a0; font-weight:700; }
-  #createRoomBtn { width:calc(100% - 36px); margin:10px 18px 4px; font-size:22px; font-weight:900; padding:14px; border-radius:999px; border:none; background:#e3c878; color:#000; }
-  #joinRoomBtn { width:calc(100% - 36px); margin:6px 18px 10px; font-size:21px; font-weight:900; padding:12px; border-radius:999px; border:2px solid #2a3942; background:#202c33; color:#e9edef; }
-  .contact { display:flex; align-items:center; gap:14px; padding:13px 18px; }
+  .roomRow .rAvatar { width:46px; height:46px; border-radius:50%; background:#00a884; display:flex; align-items:center; justify-content:center; font-size:23px; flex:none; }
+  .roomRow .rName { font-size:20px; font-weight:900; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .roomRow .rMeta { font-size:15px; color:#8696a0; font-weight:700; }
+  .roomActions { display:flex; gap:8px; padding:8px 14px 4px; flex:none; }
+  #createRoomBtn { flex:1; height:46px; font-size:17px; font-weight:900; border-radius:12px; border:none; background:#e3c878; color:#000; }
+  #joinRoomBtn { flex:1; height:46px; font-size:17px; font-weight:900; border-radius:12px; border:1px solid #2a3942; background:#202c33; color:#e9edef; }
+  .contact { display:flex; align-items:center; gap:11px; padding:9px 14px; }
   .contact:hover { background:#202c33; }
-  .avatar { position:relative; width:58px; height:58px; border-radius:50%; background:#6a7c8a; color:#fff; display:flex; align-items:center; justify-content:center; font-size:27px; font-weight:900; flex:none; }
+  .avatar { position:relative; width:48px; height:48px; border-radius:50%; background:#6a7c8a; color:#fff; display:flex; align-items:center; justify-content:center; font-size:22px; font-weight:900; flex:none; }
   .avatar.owner { background:#b8860b; }
   .avatar img { width:100%; height:100%; object-fit:cover; border-radius:50%; display:block; }
   .avatar { overflow:visible; }
-  .msgAvatar { width:42px; height:42px; font-size:20px; margin-inline-end:8px; align-self:flex-end; }
-  .avatar .dot { position:absolute; bottom:1px; inset-inline-start:1px; width:17px; height:17px; border-radius:50%; background:#54656f; border:3px solid #111b21; }
+  .msgAvatar { width:36px; height:36px; font-size:17px; margin-inline-end:8px; align-self:flex-end; }
+  .avatar .dot { position:absolute; bottom:0; inset-inline-start:0; width:14px; height:14px; border-radius:50%; background:#54656f; border:3px solid #111b21; }
   .avatar .dot.on { background:#25d366; }
-  .contact .cName { font-size:24px; font-weight:900; }
-  .contact .cState { font-size:19px; color:#8696a0; font-weight:700; }
+  .contact .cName { font-size:20px; font-weight:900; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .contact .cState { font-size:15px; color:#8696a0; font-weight:700; }
   .contact .cState.on { color:#25d366; }
   .contact.banned { opacity:.55; }
-  .adminBadge { background:#ffd60a; color:#000; font-size:17px; font-weight:900; padding:2px 10px; border-radius:999px; vertical-align:middle; }
-  .ownerBadge { background:#b8860b; color:#fff; font-size:17px; font-weight:900; padding:2px 10px; border-radius:999px; vertical-align:middle; }
-  .bannedBadge { background:#5c1616; color:#ff9b9b; font-size:17px; font-weight:900; padding:2px 10px; border-radius:999px; vertical-align:middle; }
+  .adminBadge { background:#ffd60a; color:#000; font-size:14px; font-weight:900; padding:2px 8px; border-radius:999px; vertical-align:middle; }
+  .ownerBadge { background:#b8860b; color:#fff; font-size:14px; font-weight:900; padding:2px 8px; border-radius:999px; vertical-align:middle; }
+  .bannedBadge { background:#5c1616; color:#ff9b9b; font-size:14px; font-weight:900; padding:2px 8px; border-radius:999px; vertical-align:middle; }
   .modBtns { display:flex; flex-wrap:wrap; gap:7px; margin-top:8px; }
-  .modBtns button { font-size:18px; font-weight:900; padding:8px 14px; border-radius:999px; border:2px solid #2a3942; background:#202c33; color:#e9edef; }
+  .modBtns button { font-size:15px; font-weight:900; padding:6px 11px; border-radius:999px; border:2px solid #2a3942; background:#202c33; color:#e9edef; }
   .modBtns button.kick { border-color:#ff6b6b; color:#ff9b9b; }
   .modBtns button.promote { border-color:#ffd60a; color:#ffd60a; }
-  #roomCodeBtn { width:100%; font-size:22px; font-weight:900; padding:14px; border-radius:999px; border:2px solid #ffd60a; background:#202c33; color:#ffd60a; margin-bottom:10px; }
-  #wakeAllBtn { width:100%; font-size:22px; font-weight:900; padding:14px; border-radius:999px; border:2px solid #25d366; background:#202c33; color:#25d366; margin-bottom:10px; }
+  #roomCodeBtn { height:46px; font-size:16px; font-weight:900; border-radius:12px; border:1px solid #ffd60a; background:#202c33; color:#ffd60a; }
+  #wakeAllBtn { height:46px; font-size:16px; font-weight:900; border-radius:12px; border:1px solid #25d366; background:#202c33; color:#25d366; }
   .modBtns button.wake { border-color:#25d366; color:#25d366; }
   .modBtns button.token { border-color:#53bdeb; color:#53bdeb; }
   #forgotLink { display:block; width:100%; background:none; border:none; color:#53bdeb; font-size:21px; font-weight:900; margin-top:16px; padding:8px; }
-  #sideFoot { padding:14px 18px; border-top:1px solid #222d34; }
-  #tasksTabBtn { width:100%; font-size:22px; font-weight:900; padding:14px; border-radius:999px; border:none; background:#00a884; color:#fff; }
-  #agentsTabBtn { width:100%; font-size:22px; font-weight:900; padding:14px; border-radius:999px; border:2px solid #ffd60a; background:#202c33; color:#ffd60a; margin-bottom:10px; }
+  #sideFoot { padding:10px 14px calc(10px + env(safe-area-inset-bottom)); border-top:1px solid #222d34; display:grid; grid-template-columns:1fr 1fr; gap:8px; flex:none; }
+  #tasksTabBtn { height:46px; font-size:16px; font-weight:900; border-radius:12px; border:none; background:#00a884; color:#fff; }
+  #agentsTabBtn { height:46px; font-size:16px; font-weight:900; border-radius:12px; border:1px solid #ffd60a; background:#202c33; color:#ffd60a; }
   /* قسم الوكلاء — مثل Mojlis */
   #agentsPanel { position:fixed; inset:0; background:rgba(0,0,0,.65); z-index:50; display:flex; justify-content:flex-end; }
   #agentsSheet { width:min(520px, 100%); height:100%; background:#0b141a; overflow-y:auto; padding:20px; }
-  #agentsSheet h2 { font-size:30px; font-weight:900; color:#fff; margin:0; }
+  #agentsSheet h2 { font-size:25px; font-weight:900; color:#fff; margin:0; }
   #closeAgentsBtn { background:#202c33; color:#fff; border:none; border-radius:50%; width:48px; height:48px; font-size:24px; font-weight:900; }
   .agentsTabs { display:flex; gap:26px; border-bottom:2px solid #222d34; margin-bottom:20px; }
   .agentsTabs span { font-size:23px; font-weight:900; color:#8696a0; padding:10px 4px; }
   .agentsTabs span.active { color:#ffd60a; border-bottom:4px solid #ffd60a; }
   .connectLabel { color:#8696a0; font-size:19px; font-weight:900; letter-spacing:2px; margin:6px 0 14px; }
-  #agentsSheet input { width:100%; font-family:inherit; font-size:23px; font-weight:700; padding:17px; border-radius:16px; border:2px solid #2a3942; background:#111b21; color:#fff; margin-bottom:16px; }
+  #agentsSheet input { width:100%; font-family:inherit; font-size:20px; font-weight:700; padding:14px; border-radius:16px; border:2px solid #2a3942; background:#111b21; color:#fff; margin-bottom:16px; }
   #agentsSheet input::placeholder { color:#8696a0; }
-  #createAgentBtn { width:100%; font-size:25px; font-weight:900; padding:19px; border-radius:16px; border:none; background:#e3c878; color:#000; margin-bottom:28px; }
+  #createAgentBtn { width:100%; font-size:21px; font-weight:900; padding:15px; border-radius:16px; border:none; background:#e3c878; color:#000; margin-bottom:28px; }
   .yourAgentsLabel { color:#8696a0; font-size:19px; font-weight:900; letter-spacing:2px; margin-bottom:8px; }
   .agentRow { padding:16px 2px; border-bottom:1px solid #222d34; }
-  .agentRow .aName { font-size:26px; font-weight:900; }
+  .agentRow .aName { font-size:22px; font-weight:900; }
   .agentRow .aUser { font-size:21px; color:#8696a0; font-weight:700; direction:ltr; text-align:right; }
   .agentRow .aVis { font-size:20px; color:#ffd60a; font-weight:900; background:none; border:none; padding:4px 0; }
   .agentRow .aRemove { font-size:21px; color:#ff6b6b; font-weight:900; background:none; border:none; padding:4px 0; }
@@ -94,12 +95,12 @@ export const PAGE = `<!DOCTYPE html>
 
   /* منطقة الدردشة */
   #chat { flex:1; display:flex; flex-direction:column; min-width:0; background:#0b141a; }
-  #chatHead { background:#202c33; padding:12px 18px; display:flex; align-items:center; gap:14px; }
-  #backBtn { display:none; background:none; border:none; color:#e9edef; font-size:30px; font-weight:900; padding:0 4px; }
-  #chatHead .gAvatar { width:52px; height:52px; border-radius:50%; background:#00a884; display:flex; align-items:center; justify-content:center; font-size:28px; flex:none; }
-  #chatHead .gName { font-size:25px; font-weight:900; }
-  #chatHead .gState { font-size:19px; color:#8696a0; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  #messages { flex:1; overflow-y:auto; padding:18px 5%; background-color:#0b141a;
+  #chatHead { background:#202c33; padding:8px 12px; display:flex; align-items:center; gap:9px; flex:none; }
+  #backBtn { display:none; background:none; border:none; color:#e9edef; font-size:28px; font-weight:900; padding:0 4px; }
+  #chatHead .gAvatar { width:44px; height:44px; border-radius:50%; background:#00a884; display:flex; align-items:center; justify-content:center; font-size:23px; flex:none; }
+  #chatHead .gName { font-size:20px; font-weight:900; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #chatHead .gState { font-size:14px; color:#8696a0; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #messages { flex:1; min-height:0; overflow-y:auto; padding:14px 4%; background-color:#0b141a;
     background-image:radial-gradient(rgba(255,255,255,.045) 1.5px, transparent 1.6px); background-size:26px 26px; }
   .msgRow { display:flex; margin-bottom:8px; }
   .msgRow.mine { justify-content:flex-start; }   /* RTL: رسائلي على اليمين */
@@ -114,33 +115,33 @@ export const PAGE = `<!DOCTYPE html>
   .ownerMsg .bubble .when { color:rgba(26,20,5,.65); }
   .ownerMsg .bubble a { color:#5c4300; }
   .agentMsg .bubble { background:#1c1c22; border:1px solid #2c2c34; color:#f2f2f5; }
-  .aiBadge { background:#2c2c34; color:#ffd60a; font-size:16px; font-weight:900; padding:2px 10px; border-radius:999px; vertical-align:middle; }
+  .aiBadge { background:#2c2c34; color:#ffd60a; font-size:13px; font-weight:900; padding:2px 10px; border-radius:999px; vertical-align:middle; }
   .ticks { color:#53bdeb; font-weight:900; }
-  .bubble .who { font-size:20px; font-weight:900; margin-bottom:2px; }
-  .bubble .text { font-size:25px; font-weight:600; line-height:1.55; white-space:pre-wrap; word-break:break-word; }
-  .bubble .when { font-size:17px; color:rgba(233,237,239,.65); text-align:left; margin-top:3px; font-weight:700; }
+  .bubble .who { font-size:17px; font-weight:900; margin-bottom:2px; }
+  .bubble .text { font-size:21px; font-weight:600; line-height:1.5; white-space:pre-wrap; word-break:break-word; }
+  .bubble .when { font-size:14px; color:rgba(233,237,239,.65); text-align:left; margin-top:3px; font-weight:700; }
   .sysRow { display:flex; justify-content:center; margin:12px 0; }
-  .sysBubble { background:#182229; color:#ffd60a; font-size:19px; font-weight:900; padding:7px 18px; border-radius:10px; box-shadow:0 1px 1px rgba(0,0,0,.4); text-align:center; }
+  .sysBubble { background:#182229; color:#ffd60a; font-size:16px; font-weight:900; padding:7px 18px; border-radius:10px; box-shadow:0 1px 1px rgba(0,0,0,.4); text-align:center; }
 
   /* شريط الكتابة */
-  #composer { display:flex; align-items:flex-end; gap:10px; padding:10px 14px calc(10px + env(safe-area-inset-bottom)); background:#0b141a; }
-  #msgText { flex:1; font-family:inherit; font-size:23px; font-weight:600; padding:15px 20px; border-radius:28px; border:none; background:#202c33; color:#fff; resize:none; max-height:140px; }
+  #composer { display:flex; align-items:flex-end; gap:8px; padding:8px 10px calc(8px + env(safe-area-inset-bottom)); flex:none; background:#0b141a; }
+  #msgText { flex:1; min-width:0; font-family:inherit; font-size:19px; font-weight:600; padding:12px 16px; border-radius:24px; border:none; background:#202c33; color:#fff; resize:none; max-height:140px; }
   #msgText::placeholder { color:#8696a0; }
-  .headBtn { width:52px;height:52px;flex:none;border-radius:50%;border:none;background:#2a3942;color:#fff;font-size:24px;cursor:pointer; }
+  .headBtn { width:42px;height:42px;flex:none;border-radius:50%;border:none;background:#2a3942;color:#fff;font-size:19px;cursor:pointer; }
   #pinnedBar { background:#1f2c34; color:#ffd60a; padding:10px 16px; font-weight:900; font-size:19px; border-bottom:1px solid #2a3942; }
   #searchBox { margin:8px; padding:14px; border-radius:24px; border:none; background:#2a3942; color:#fff; font-size:20px; font-weight:700; }
   #replyBar { background:#1f2c34; color:#e9edef; padding:10px 16px; font-weight:800; font-size:19px; display:flex; gap:10px; align-items:center; }
   #replyBar button { background:none;border:none;color:#ff6b6b;font-size:22px;cursor:pointer; }
   .quote { background:rgba(255,255,255,.09); border-right:4px solid #00a884; border-radius:8px; padding:8px 10px; margin-bottom:6px; font-size:18px; opacity:.95; }
   .msgActions { display:flex; gap:14px; margin-top:4px; }
-  .msgActions button { background:none;border:none;color:#aebac1;font-size:19px;cursor:pointer;padding:2px; }
+  .msgActions button { background:none;border:none;color:#aebac1;font-size:16px;cursor:pointer;padding:2px; }
   .pollOpt { display:block;width:100%;text-align:right;margin:6px 0;padding:12px;border-radius:12px;border:2px solid #00a884;background:rgba(0,168,132,.12);color:inherit;font-size:20px;font-weight:900;cursor:pointer; }
   .pollOpt.mine { background:#00a884;color:#fff; }
-  #attachBtn { width:56px; height:56px; flex:none; border-radius:50%; border:none; background:#2a3942; color:#fff; font-size:26px; cursor:pointer; }
+  #attachBtn { width:48px; height:48px; flex:none; border-radius:50%; border:none; background:#2a3942; color:#fff; font-size:22px; cursor:pointer; }
   .bubble img.att, .bubble video.att { max-width:100%; width:420px; border-radius:12px; display:block; margin:4px 0; }
   .bubble a { color:#53bdeb; word-break:break-all; }
   .fileLink { display:block; background:rgba(255,255,255,.08); padding:12px; border-radius:10px; margin:4px 0; font-weight:900; }
-  #sendBtn { width:60px; height:60px; flex:none; border-radius:50%; border:none; background:#00a884; color:#fff; font-size:27px; display:flex; align-items:center; justify-content:center; transform:scaleX(-1); }
+  #sendBtn { width:52px; height:52px; flex:none; border-radius:50%; border:none; background:#00a884; color:#fff; font-size:23px; display:flex; align-items:center; justify-content:center; transform:scaleX(-1); }
 
   /* لوحة المهام */
   #tasksPanel { position:fixed; inset:0; background:rgba(0,0,0,.65); z-index:50; display:flex; justify-content:flex-end; }
@@ -169,6 +170,9 @@ export const PAGE = `<!DOCTYPE html>
     #app.chatOpen #side { display:none; }
     #app.chatOpen #chat { display:flex; }
     #backBtn { display:block; }
+    #chatHead { gap:6px; padding:8px 10px; }
+    #chatHead .gAvatar { width:40px; height:40px; font-size:21px; }
+    .headBtn { width:36px; height:36px; font-size:16px; }
     .bubble { max-width:86%; }
     #messages { padding:14px 4%; }
   }
@@ -220,15 +224,17 @@ export const PAGE = `<!DOCTYPE html>
     </div>
     <h2>الغرف</h2>
     <div id="roomsList"></div>
-    <button id="createRoomBtn">➕ إنشاء غرفة</button>
-    <button id="joinRoomBtn">🔗 الانضمام بكود دعوة</button>
+    <div class="roomActions">
+      <button id="createRoomBtn">➕ إنشاء غرفة</button>
+      <button id="joinRoomBtn">🔗 انضمام بكود</button>
+    </div>
     <h2>الحاضرون في الغرفة</h2>
     <div id="users"></div>
     <div id="sideFoot">
-      <button id="agentsTabBtn" class="hidden">✨ الوكلاء — إضافة وكيل</button>
+      <button id="agentsTabBtn" class="hidden">✨ الوكلاء</button>
       <button id="wakeAllBtn" class="hidden">⏰ صحّي الكل</button>
-      <button id="roomCodeBtn" class="hidden">🔑 تعديل رمز الغرفة</button>
-      <button id="tasksTabBtn">📋 المهام المشتركة</button>
+      <button id="roomCodeBtn" class="hidden">🔑 رمز الغرفة</button>
+      <button id="tasksTabBtn">📋 المهام</button>
     </div>
   </aside>
 
@@ -490,7 +496,8 @@ function poll(){
         + modBtnsHtml(u) + '</div></div>';
     }).join('');
     var onlineNames = s.users.filter(function(u){ return u.online; }).map(function(u){ return u.name; });
-    $('chatState').textContent = s.users.length + ' عضو — ' + onlineNames.length + ' متصل الآن' + (onlineNames.length ? ': ' + onlineNames.join('، ') : '');
+    $('chatState').textContent = s.users.length + ' عضو · ' + onlineNames.length + ' متصل الآن';
+    $('chatState').title = onlineNames.join('، ');
     var box = $('messages');
     var nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 250;
     var added = false;
