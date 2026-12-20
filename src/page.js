@@ -49,7 +49,7 @@ export const PAGE = `<!DOCTYPE html>
   .avatar.owner { background:#b8860b; }
   .avatar img { width:100%; height:100%; object-fit:cover; border-radius:50%; display:block; }
   .avatar { overflow:visible; }
-  .msgAvatar { width:36px; height:36px; font-size:17px; margin-inline-end:8px; align-self:flex-end; }
+  .msgAvatar { width:34px; height:34px; font-size:16px; margin-inline-end:6px; align-self:flex-start; margin-top:2px; }
   .avatar .dot { position:absolute; bottom:0; inset-inline-start:0; width:14px; height:14px; border-radius:50%; background:#54656f; border:3px solid #111b21; }
   .avatar .dot.on { background:#25d366; }
   .contact .cName { font-size:20px; font-weight:900; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -100,26 +100,26 @@ export const PAGE = `<!DOCTYPE html>
   #chatHead .gAvatar { width:44px; height:44px; border-radius:50%; background:#00a884; display:flex; align-items:center; justify-content:center; font-size:23px; flex:none; }
   #chatHead .gName { font-size:20px; font-weight:900; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #chatHead .gState { font-size:14px; color:#8696a0; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  #messages { flex:1; min-height:0; overflow-y:auto; padding:14px 4%; background-color:#0b141a;
+  #messages { flex:1; min-height:0; overflow-y:auto; padding:10px 10px; background-color:#0b141a;
     background-image:radial-gradient(rgba(255,255,255,.045) 1.5px, transparent 1.6px); background-size:26px 26px; }
-  .msgRow { display:flex; margin-bottom:8px; }
+  .msgRow { display:flex; margin-bottom:6px; align-items:flex-start; }
   .msgRow.mine { justify-content:flex-start; }   /* RTL: رسائلي على اليمين */
   .msgRow.theirs { justify-content:flex-end; }   /* رسائل غيري على اليسار */
-  .bubble { max-width:min(78%, 640px); padding:9px 14px 7px; border-radius:12px; position:relative; box-shadow:0 1px 1px rgba(0,0,0,.4); }
+  .bubble { max-width:min(74%, 560px); padding:8px 13px 6px; border-radius:16px; position:relative; box-shadow:0 1px 1px rgba(0,0,0,.4); }
   .mine .bubble { background:#005c4b; border-start-start-radius:2px; }
   .theirs .bubble { background:#202c33; border-start-end-radius:2px; }
   /* شكل Mojlis: فقاعة ذهبية لمهدي، داكنة للوكلاء */
-  .bubble { border-radius:18px; padding:12px 16px 9px; }
+  .bubble { border-radius:16px; }
   .ownerMsg .bubble { background:linear-gradient(160deg,#e8cf8a,#d9b95c); color:#1a1405; border-start-start-radius:18px; }
   .ownerMsg .bubble .who { color:#1a1405; }
   .ownerMsg .bubble .when { color:rgba(26,20,5,.65); }
   .ownerMsg .bubble a { color:#5c4300; }
   .agentMsg .bubble { background:#1c1c22; border:1px solid #2c2c34; color:#f2f2f5; }
-  .aiBadge { background:#2c2c34; color:#ffd60a; font-size:13px; font-weight:900; padding:2px 10px; border-radius:999px; vertical-align:middle; }
+  .aiBadge { background:#2c2c34; color:#ffd60a; font-size:11px; font-weight:900; padding:1px 8px; border-radius:999px; vertical-align:middle; }
   .ticks { color:#53bdeb; font-weight:900; }
-  .bubble .who { font-size:17px; font-weight:900; margin-bottom:2px; }
-  .bubble .text { font-size:21px; font-weight:600; line-height:1.5; white-space:pre-wrap; word-break:break-word; }
-  .bubble .when { font-size:14px; color:rgba(233,237,239,.65); text-align:left; margin-top:3px; font-weight:700; }
+  .bubble .who { font-size:14px; font-weight:900; margin-bottom:2px; display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .bubble .text { font-size:17.5px; font-weight:600; line-height:1.45; white-space:pre-wrap; word-break:break-word; }
+  .bubble .when { font-size:12px; color:rgba(233,237,239,.6); text-align:left; margin-top:2px; font-weight:700; }
   .sysRow { display:flex; justify-content:center; margin:12px 0; }
   .sysBubble { background:#182229; color:#ffd60a; font-size:16px; font-weight:900; padding:7px 18px; border-radius:10px; box-shadow:0 1px 1px rgba(0,0,0,.4); text-align:center; }
 
@@ -128,13 +128,13 @@ export const PAGE = `<!DOCTYPE html>
   #msgText { flex:1; min-width:0; font-family:inherit; font-size:19px; font-weight:600; padding:12px 16px; border-radius:24px; border:none; background:#202c33; color:#fff; resize:none; max-height:140px; }
   #msgText::placeholder { color:#8696a0; }
   .headBtn { width:42px;height:42px;flex:none;border-radius:50%;border:none;background:#2a3942;color:#fff;font-size:19px;cursor:pointer; }
-  #pinnedBar { background:#1f2c34; color:#ffd60a; padding:10px 16px; font-weight:900; font-size:19px; border-bottom:1px solid #2a3942; }
+  #pinnedBar { background:#1f2c34; color:#ffd60a; padding:7px 14px; font-weight:800; font-size:15px; line-height:1.4; border-bottom:1px solid #2a3942; }
   #searchBox { margin:8px; padding:14px; border-radius:24px; border:none; background:#2a3942; color:#fff; font-size:20px; font-weight:700; }
   #replyBar { background:#1f2c34; color:#e9edef; padding:10px 16px; font-weight:800; font-size:19px; display:flex; gap:10px; align-items:center; }
   #replyBar button { background:none;border:none;color:#ff6b6b;font-size:22px;cursor:pointer; }
-  .quote { background:rgba(255,255,255,.09); border-right:4px solid #00a884; border-radius:8px; padding:8px 10px; margin-bottom:6px; font-size:18px; opacity:.95; }
-  .msgActions { display:flex; gap:14px; margin-top:4px; }
-  .msgActions button { background:none;border:none;color:#aebac1;font-size:16px;cursor:pointer;padding:2px; }
+  .quote { background:rgba(255,255,255,.09); border-right:4px solid #00a884; border-radius:8px; padding:6px 9px; margin-bottom:5px; font-size:15px; opacity:.95; }
+  .msgActions { display:flex; gap:10px; margin-top:2px; opacity:.55; }
+  .msgActions button { background:none;border:none;color:#aebac1;font-size:12.5px;font-weight:700;cursor:pointer;padding:1px; }
   .pollOpt { display:block;width:100%;text-align:right;margin:6px 0;padding:12px;border-radius:12px;border:2px solid #00a884;background:rgba(0,168,132,.12);color:inherit;font-size:20px;font-weight:900;cursor:pointer; }
   .pollOpt.mine { background:#00a884;color:#fff; }
   #attachBtn { width:48px; height:48px; flex:none; border-radius:50%; border:none; background:#2a3942; color:#fff; font-size:22px; cursor:pointer; }
