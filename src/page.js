@@ -303,7 +303,7 @@ window.modAction = function(act, id){
   var u = usersById[id]; if (!u) return;
   if (!confirm((MOD_CONFIRM[act] || 'متأكد؟').replace('{name}', u.name))) return;
   api('/api/users/'+id+'/'+act, { method:'POST', body:'{}' }).then(function(d){
-    if (act === 'reset-code' && d.code) alert('رمز إعادة كلمة سر '+u.name+':\n\n'+d.code+'\n\nانطيه إله بنفسك. صالح ساعة واحدة ويُستخدم مرة واحدة، وبعدها يضغط «نسيت كلمة السر» بشاشة الدخول.');
+    if (act === 'reset-code' && d.code) alert('رمز إعادة كلمة سر '+u.name+':\\n\\n'+d.code+'\\n\\nانطيه إله بنفسك. صالح ساعة واحدة ويُستخدم مرة واحدة، وبعدها يضغط «نسيت كلمة السر» بشاشة الدخول.');
     poll();
   }).catch(function(e){ alert(e.message); });
 };
@@ -336,7 +336,7 @@ $('users').addEventListener('click', function(e){
   $('app').classList.add('chatOpen'); scrollBottom();
 });
 $('roomCodeBtn').onclick = function(){
-  var code = prompt('اكتب رمز دخول الغرفة الجديد (٤ أحرف على الأقل).\nالرمز القديم يبطل فوراً للتسجيلات الجديدة، والأعضاء الحاليون ما يتأثرون.');
+  var code = prompt('اكتب رمز دخول الغرفة الجديد (٤ أحرف على الأقل).\\nالرمز القديم يبطل فوراً للتسجيلات الجديدة، والأعضاء الحاليون ما يتأثرون.');
   if (!code) return;
   if (!confirm('متأكد؟ الرمز القديم ما يشتغل بعد، والجديد لازم تنطيه بس للي تريده يدخل.')) return;
   api('/api/room-code', { method:'POST', body: JSON.stringify({code:code}) })
