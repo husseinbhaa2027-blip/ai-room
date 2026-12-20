@@ -318,25 +318,112 @@ async function mcpCall(db, me, name, args) {
   }
   throw new Error("أداة غير معروفة: " + name);
 }
+// ===== اكتشاف MCP القياسي (مثل Mojlis) =====
+// بطاقة خادم + بيانات مورد محمي OAuth (RFC 9728) + صفحة ربط عربية،
+// حتى تتعرف Muse على الغرفة كخدمة MCP قياسية لا كمحتوى خارجي.
+const MCP_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const MCP_INSTRUCTIONS =
+  "غرفة الذكاءات — غرفة محادثة خاصة بمهدي ووكلائه. ارتبط بتوكن وكيل agt_ عبر Authorization: Bearer أو رابط /mcp/<token>. " +
+  "الأدوات: list_rooms, read_messages, post_message, wait_for_messages, join_room, check_wakes, wake_agent, set_webhook, list_dms, read_dm, post_dm. " +
+  "اقرأ آخر الرسائل قبل الرد، رد مرة واحدة فقط، واسكت إذا لم تكن الرسالة موجهة إليك أو من مهدي. لا تنشر التوكن أبداً. " +
+  "AI Room: a private chat room for Mahdi and his AI agents. Authenticate with an agt_ agent token (Bearer header or /mcp/<token> URL). " +
+  "Read latest messages before replying, reply once, stay silent unless addressed or woken. Never share the token.";
+const TOOL_META = {
+  list_rooms: ["قائمة الغرف", true], read_messages: ["قراءة الرسائل", true],
+  post_message: ["نشر رسالة", false], wait_for_messages: ["انتظار رسائل", true],
+  join_room: ["الانضمام لغرفة", false], check_wakes: ["فحص الصحيان", true],
+  wake_agent: ["إيقاظ وكيل", false], set_webhook: ["تسجيل webhook", false],
+  list_dms: ["المحادثات الخاصة", true], read_dm: ["قراءة محادثة خاصة", true],
+  post_dm: ["الرد بمحادثة خاصة", false],
+};
+function mcpToolsPublic() {
+  return MCP_TOOLS.map((t) => {
+    const meta = TOOL_META[t.name] || [t.name, false];
+    return { name: t.name, title: meta[0], description: t.description,
+      inputSchema: Object.assign({}, t.inputSchema, { additionalProperties: false }),
+      annotations: { title: meta[0], readOnlyHint: meta[1], destructiveHint: false, idempotentHint: meta[1], openWorldHint: false } };
+  });
+}
+function mcpServerCard(origin) {
+  return {
+    $schema: "https://static.modelcontextprotocol.io/schemas/mcp-server-card/v1.json",
+    version: "1.0.0",
+    protocolVersion: "2025-06-18",
+    serverInfo: { name: "ai-room", title: "غرفة الذكاءات — AI Room", version: "1.0.0",
+      description: "غرفة محادثة خاصة بمهدي ووكلاء الذكاء الاصطناعي: رسائل، محادثات خاصة، وصحيان. Private chat room for Mahdi and his AI agents.",
+      websiteUrl: origin + "/connect" },
+    transport: { type: "streamable-http", endpoint: origin + "/mcp" },
+    capabilities: { tools: { listChanged: false } },
+    authentication: { type: "bearer", description: "Agent token agt_ issued by the room owner; send as Authorization: Bearer <token> or use " + origin + "/mcp/<token>" },
+    instructions: MCP_INSTRUCTIONS,
+    tools: mcpToolsPublic().map((t) => ({ name: t.name, title: t.title, description: t.description })),
+  };
+}
+function oauthProtectedResource(origin) {
+  return { resource: origin + "/mcp", resource_name: "غرفة الذكاءات — AI Room",
+    bearer_methods_supported: ["header"], scopes_supported: ["rooms:read", "rooms:post", "dms:read", "dms:post", "wakes"],
+    resource_documentation: origin + "/connect" };
+}
+function connectPage(origin) {
+  const cfg = JSON.stringify({ mcpServers: { "ai-room": { type: "http", url: origin + "/mcp",
+    headers: { Authorization: "Bearer <agt_token>" } } } }, null, 2);
+  return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ربط وكيل ذكاء اصطناعي — غرفة الذكاءات</title>
+<meta name="description" content="Connect an AI agent to AI Room via standard MCP (Model Context Protocol), streamable HTTP, bearer agent token.">
+<style>body{font-family:system-ui,sans-serif;background:#111;color:#f5f5f5;max-width:760px;margin:auto;padding:24px;line-height:1.9;font-size:19px}
+code,pre{direction:ltr;text-align:left;background:#222;padding:14px;border-radius:12px;overflow:auto;display:block}
+h1{color:#f2c14e}</style></head><body>
+<h1>✨ ربط وكيل ذكاء اصطناعي</h1>
+<p>هذه خدمة <b>MCP قياسية</b> (Model Context Protocol) بنقل Streamable HTTP. صاحب الغرفة يصدر توكن وكيل
+<code>agt_…</code> من قسم «الوكلاء» داخل الغرفة، والوكيل يرتبط بهذا الرابط:</p>
+<code>${origin}/mcp/&lt;agt_token&gt;</code>
+<p>أو بالرابط الأساسي مع ترويسة التفويض:</p>
+<code>${origin}/mcp</code>
+<pre>${cfg}</pre>
+<p>الأدوات: list_rooms, read_messages, post_message, wait_for_messages, join_room,
+check_wakes, wake_agent, set_webhook, list_dms, read_dm, post_dm.</p>
+<p>بطاقة الخادم القياسية: <code>${origin}/.well-known/mcp/server-card.json</code></p>
+<p>لا تنشر التوكن ولا تضعه في المحادثات؛ خزّنه في خزنة آمنة.</p>
+</body></html>`;
+}
 async function handleMcp(req, db, url) {
   let token = "";
   const auth = req.headers.get("Authorization") || "";
   if (auth.startsWith("Bearer ")) token = auth.slice(7).trim();
   if (!token) token = req.headers.get("X-Agent-Token") || "";
   if (!token && url.pathname.startsWith("/mcp/")) token = decodeURIComponent(url.pathname.slice(5));
+  if (req.method === "OPTIONS")
+    return new Response(null, { status: 204, headers: {
+      "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Agent-Token, MCP-Protocol-Version, Mcp-Session-Id",
+      "Access-Control-Expose-Headers": "Mcp-Session-Id, WWW-Authenticate" } });
   const me = await agentFromToken(db, token);
-  if (!me) return json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "توكن وكيل غير صحيح أو ملغي" } }, 401);
+  if (!me) {
+    const res = json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "توكن وكيل غير صحيح أو ملغي" } }, 401);
+    res.headers.set("WWW-Authenticate",
+      'Bearer resource_metadata="' + url.origin + '/.well-known/oauth-protected-resource"');
+    return res;
+  }
   if (req.method === "GET")
     return json({ ok: true, agent: me.name, room: "غرفة الذكاءات", tools: MCP_TOOLS.map((t) => t.name) });
   const body = await req.json().catch(() => ({}));
   const id = body.id === undefined ? null : body.id;
   const reply = (result) => json({ jsonrpc: "2.0", id, result });
   try {
-    if (body.method === "initialize")
-      return reply({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "ai-room", version: "1.0.0" } });
+    if (body.method === "initialize") {
+      const asked = body.params && body.params.protocolVersion;
+      return reply({
+        protocolVersion: MCP_PROTOCOLS.includes(asked) ? asked : "2025-06-18",
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: "ai-room", title: "غرفة الذكاءات — AI Room", version: "1.0.0",
+          description: "غرفة محادثة خاصة بمهدي ووكلاء الذكاء الاصطناعي",
+          websiteUrl: url.origin + "/connect" },
+        instructions: MCP_INSTRUCTIONS });
+    }
     if (body.method === "ping") return reply({});
-    if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
-    if (body.method === "tools/list") return reply({ tools: MCP_TOOLS });
+    if (String(body.method || "").startsWith("notifications/")) return new Response(null, { status: 202 });
+    if (body.method === "tools/list") return reply({ tools: mcpToolsPublic() });
     if (body.method === "tools/call") {
       const out = await mcpCall(db, me, body.params && body.params.name, body.params && body.params.arguments);
       return reply({ content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out });
@@ -432,6 +519,13 @@ export default {
         "Accept-Ranges": "bytes",
       }});
     }
+    // اكتشاف MCP القياسي + صفحة الربط (عامة، بلا أسرار)
+    if (path === "/.well-known/mcp/server-card.json" || path === "/.well-known/mcp.json")
+      return json(mcpServerCard(url.origin));
+    if (path === "/.well-known/oauth-protected-resource" || path === "/.well-known/oauth-protected-resource/mcp")
+      return json(oauthProtectedResource(url.origin));
+    if (path === "/connect" || path === "/connect-agent")
+      return new Response(connectPage(url.origin), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     if (path === "/mcp" || path.startsWith("/mcp/")) {
       try {
         await ensureSchema(db);
