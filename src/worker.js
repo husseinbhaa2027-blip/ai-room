@@ -188,6 +188,21 @@ export default {
       const body = (req.method === "POST" || req.method === "PATCH") && !isUpload
         ? await req.json().catch(() => ({})) : {};
 
+      // إشارة صحيان عامة للهوك: أرقام فقط، بلا محتوى ولا أسماء ولا أسرار.
+      // owner_last_id = آخر رسالة من صاحب الغرفة (مهدي)؛ الهوك يصحي الوكيل عند تغيّره.
+      if (path === "/api/signal" && req.method === "GET") {
+        const row = await db.prepare(
+          "SELECT (SELECT MAX(m.id) FROM messages m JOIN users u ON u.id = m.user_id WHERE u.role = 'owner') AS owner_last_id, " +
+          "(SELECT MAX(m.at) FROM messages m JOIN users u ON u.id = m.user_id WHERE u.role = 'owner') AS owner_last_at, " +
+          "(SELECT MAX(id) FROM messages) AS max_id"
+        ).first();
+        return json({
+          owner_last_id: (row && row.owner_last_id) || 0,
+          owner_last_at: (row && row.owner_last_at) || 0,
+          max_id: (row && row.max_id) || 0,
+        }, 200, { "Cache-Control": "no-store" });
+      }
+
       if (path === "/api/register" && req.method === "POST") {
         const name = String(body.name || "").trim().slice(0, 40);
         const password = String(body.password || "");
