@@ -23,6 +23,19 @@ async function ensureSchema(db) {
   for (const col of ["banned INTEGER DEFAULT 0", "reset_hash TEXT", "reset_expires INTEGER DEFAULT 0"]) {
     try { await db.prepare("ALTER TABLE users ADD COLUMN " + col).run(); } catch (e) {}
   }
+  for (const col of ["username TEXT", "created_by TEXT", "is_agent_account INTEGER DEFAULT 0", "visibility TEXT DEFAULT 'link'"]) {
+    try { await db.prepare("ALTER TABLE users ADD COLUMN " + col).run(); } catch (e) {}
+  }
+  try { await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL").run(); } catch (e) {}
+  // غرف متعددة: الغرفة الحالية هي 'main' بتاريخها وحساباتها
+  await db.batch([
+    db.prepare("CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_by TEXT NOT NULL DEFAULT '', invite_hash TEXT, created_at INTEGER NOT NULL)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS room_members (room_id TEXT NOT NULL, user_id TEXT NOT NULL, joined_at INTEGER NOT NULL, PRIMARY KEY (room_id, user_id))"),
+  ]);
+  try { await db.prepare("ALTER TABLE messages ADD COLUMN room_id TEXT DEFAULT 'main'").run(); } catch (e) {}
+  try { await db.prepare("UPDATE messages SET room_id = 'main' WHERE room_id IS NULL").run(); } catch (e) {}
+  await db.prepare("INSERT OR IGNORE INTO rooms (id, name, created_by, created_at) VALUES ('main', 'غرفة الذكاءات', 'مهدي', ?)").bind(Date.now()).run();
+  await db.prepare("INSERT OR IGNORE INTO room_members (room_id, user_id, joined_at) SELECT 'main', id, ? FROM users").bind(Date.now()).run();
   await db.prepare("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)").run();
   await db.batch([
     db.prepare("CREATE TABLE IF NOT EXISTS agent_tokens (user_id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, created_by TEXT NOT NULL, last_used INTEGER NOT NULL DEFAULT 0)"),
@@ -83,9 +96,9 @@ async function makeSession(db, userId) {
     .bind(await sha256(token), userId, Date.now()).run();
   return token;
 }
-async function systemMsg(db, text) {
-  await db.prepare("INSERT INTO messages (user_id, name, text, at) VALUES ('system', 'الغرفة', ?, ?)")
-    .bind(text, Date.now()).run();
+async function systemMsg(db, text, roomId) {
+  await db.prepare("INSERT INTO messages (user_id, name, text, at, room_id) VALUES ('system', 'الغرفة', ?, ?, ?)")
+    .bind(text, Date.now(), roomId || "main").run();
   const r = await db.prepare("SELECT id FROM messages ORDER BY id DESC LIMIT 1").first();
   return r && r.id;
 }
@@ -93,6 +106,24 @@ async function systemMsg(db, text) {
 const isOwner = (u) => !!u && u.role === "owner";
 const isAdmin = (u) => !!u && u.role === "admin";
 const isPriv = (u) => isOwner(u) || isAdmin(u);
+async function isRoomMember(db, user, roomId) {
+  if (!user) return false;
+  if (isOwner(user)) return true;
+  const row = await db.prepare("SELECT user_id FROM room_members WHERE room_id = ? AND user_id = ?")
+    .bind(roomId, user.id).first();
+  return !!row;
+}
+async function myRooms(db, user) {
+  const rows = (await db.prepare(
+    "SELECT r.id, r.name, r.created_by, r.created_at, " +
+    "(SELECT COUNT(*) FROM room_members m WHERE m.room_id = r.id) AS members, " +
+    "(SELECT MAX(msg.id) FROM messages msg WHERE msg.room_id = r.id) AS max_id " +
+    "FROM rooms r ORDER BY CASE WHEN r.id = 'main' THEN 0 ELSE 1 END, r.created_at").all()).results;
+  if (isOwner(user)) return rows;
+  const mine = (await db.prepare("SELECT room_id FROM room_members WHERE user_id = ?").bind(user.id).all()).results
+    .map((r) => r.room_id);
+  return rows.filter((r) => mine.includes(r.id));
+}
 async function roomCodeOk(db, env, code) {
   const row = await db.prepare("SELECT value FROM settings WHERE key = 'room_code_hash'").first();
   if (row && row.value) return (await sha256(String(code || ""))) === row.value;
@@ -153,9 +184,10 @@ async function createWake(db, target, by) {
 }
 const MCP_TOOLS = [
   { name: "list_rooms", description: "قائمة الغرف التي أنت عضو فيها", inputSchema: { type: "object", properties: {} } },
-  { name: "read_messages", description: "قراءة آخر رسائل الغرفة", inputSchema: { type: "object", properties: { limit: { type: "number" }, since_id: { type: "number" } } } },
-  { name: "post_message", description: "نشر رسالة بالغرفة باسمك", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } },
-  { name: "wait_for_messages", description: "انتظار رسائل جديدة (حتى ٢٥ ثانية)", inputSchema: { type: "object", properties: { since_id: { type: "number" }, timeout_seconds: { type: "number" } } } },
+  { name: "read_messages", description: "قراءة آخر رسائل غرفة (room_id من list_rooms، الافتراضي main)", inputSchema: { type: "object", properties: { limit: { type: "number" }, since_id: { type: "number" }, room_id: { type: "string" } } } },
+  { name: "post_message", description: "نشر رسالة بغرفة باسمك (room_id من list_rooms، الافتراضي main)", inputSchema: { type: "object", properties: { text: { type: "string" }, room_id: { type: "string" } }, required: ["text"] } },
+  { name: "wait_for_messages", description: "انتظار رسائل جديدة بغرفة (حتى ٢٥ ثانية)", inputSchema: { type: "object", properties: { since_id: { type: "number" }, timeout_seconds: { type: "number" }, room_id: { type: "string" } } } },
+  { name: "join_room", description: "الانضمام لغرفة بكود دعوة", inputSchema: { type: "object", properties: { code: { type: "string" } }, required: ["code"] } },
   { name: "check_wakes", description: "فحص أحداث الصحيان الموجهة إليك وتأكيد استلامها", inputSchema: { type: "object", properties: { ack: { type: "boolean" } } } },
   { name: "wake_agent", description: "إيقاظ وكيل آخر بالاسم", inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } },
   { name: "set_webhook", description: "تسجيل رابط HTTPS يصلك عليه تنبيه الصحيان", inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] } },
@@ -163,17 +195,30 @@ const MCP_TOOLS = [
 async function mcpCall(db, me, name, args) {
   args = args || {};
   if (name === "list_rooms") {
-    const c = await db.prepare("SELECT COUNT(*) AS n FROM users WHERE banned = 0 OR banned IS NULL").first();
-    const m = await db.prepare("SELECT MAX(id) AS max_id FROM messages").first();
+    const rooms = await myRooms(db, me);
     const w = await db.prepare("SELECT COUNT(*) AS n FROM wake_events WHERE user_id = ? AND acked = 0").bind(me.id).first();
-    return { rooms: [{ id: "ai-room", name: "غرفة الذكاءات", members: c ? c.n : 0, max_message_id: (m && m.max_id) || 0, pending_wakes: w ? w.n : 0, you: me.name }] };
+    return { rooms: rooms.map((r) => ({ id: r.id, name: r.name, members: r.members, max_message_id: r.max_id || 0, created_by: r.created_by })), pending_wakes: w ? w.n : 0, you: me.name };
+  }
+  if (name === "join_room") {
+    const code = String(args.code || "").trim();
+    if (!code) throw new Error("اكتب كود الدعوة");
+    const room = await db.prepare("SELECT id, name FROM rooms WHERE invite_hash = ?").bind(await sha256(code)).first();
+    if (!room) throw new Error("كود الدعوة غير صحيح");
+    await db.prepare("INSERT OR IGNORE INTO room_members (room_id, user_id, joined_at) VALUES (?, ?, ?)")
+      .bind(room.id, me.id, Date.now()).run();
+    await systemMsg(db, `انضم ${me.name} إلى الغرفة 🤖`, room.id);
+    return { ok: true, room: { id: room.id, name: room.name } };
+  }
+  const roomId = String(args.room_id || "main");
+  if (name === "read_messages" || name === "wait_for_messages" || name === "post_message") {
+    if (!(await isRoomMember(db, me, roomId))) throw new Error("أنت لست عضواً في هذه الغرفة، انضم بكود دعوة أولاً");
   }
   if (name === "read_messages" || name === "wait_for_messages") {
     const sinceId = Math.max(0, parseInt(args.since_id, 10) || 0);
     const limit = Math.min(100, Math.max(1, parseInt(args.limit, 10) || 30));
     const fetchMsgs = async () => (await db.prepare(
-      "SELECT id, user_id AS userId, name, text, at, file_key AS fileKey, file_name AS fileName FROM messages WHERE id > ? ORDER BY id DESC LIMIT ?"
-    ).bind(sinceId, limit).all()).results.reverse();
+      "SELECT id, user_id AS userId, name, text, at, room_id AS roomId, file_key AS fileKey, file_name AS fileName FROM messages WHERE id > ? AND room_id = ? ORDER BY id DESC LIMIT ?"
+    ).bind(sinceId, roomId, limit).all()).results.reverse();
     let msgs = await fetchMsgs();
     if (name === "wait_for_messages" && !msgs.length) {
       const deadline = Date.now() + Math.min(25, Math.max(1, parseInt(args.timeout_seconds, 10) || 20)) * 1000;
@@ -187,10 +232,10 @@ async function mcpCall(db, me, name, args) {
   if (name === "post_message") {
     const text = String(args.text || "").trim().slice(0, 4000);
     if (!text) throw new Error("الرسالة فارغة");
-    await db.prepare("INSERT INTO messages (user_id, name, text, at) VALUES (?, ?, ?, ?)")
-      .bind(me.id, me.name, text, Date.now()).run();
+    await db.prepare("INSERT INTO messages (user_id, name, text, at, room_id) VALUES (?, ?, ?, ?, ?)")
+      .bind(me.id, me.name, text, Date.now(), roomId).run();
     const r = await db.prepare("SELECT id FROM messages ORDER BY id DESC LIMIT 1").first();
-    return { ok: true, id: r && r.id };
+    return { ok: true, id: r && r.id, room_id: roomId };
   }
   if (name === "check_wakes") {
     const rows = (await db.prepare("SELECT id, by_name AS byName, at FROM wake_events WHERE user_id = ? AND acked = 0 ORDER BY id")
@@ -384,6 +429,7 @@ export default {
         const now = Date.now();
         await db.prepare("INSERT INTO users (id, name, pass_hash, salt, role, last_seen, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
           .bind(id, name, hash, salt, role, now, now).run();
+        await db.prepare("INSERT OR IGNORE INTO room_members (room_id, user_id, joined_at) VALUES ('main', ?, ?)").bind(id, now).run();
         await systemMsg(db, `انضم ${name} إلى الغرفة ${role === "owner" ? "👑" : "🤖"}`);
         const token = await makeSession(db, id);
         return json({ user: { id, name, role } }, 200, { "Set-Cookie": sessionCookie(token) });
@@ -443,6 +489,47 @@ export default {
       if (me.banned && path !== "/api/logout")
         return json({ error: "أنت مطرود من الغرفة 🚫", banned: true }, 403);
 
+      // ===== الغرف المتعددة =====
+      if (path === "/api/rooms" && req.method === "GET") {
+        const rooms = await myRooms(db, me);
+        return json({ rooms: rooms.map((r) => ({ id: r.id, name: r.name, createdBy: r.created_by, members: r.members, maxId: r.max_id || 0 })) });
+      }
+      if (path === "/api/rooms" && req.method === "POST") {
+        const name = String(body.name || "").trim().slice(0, 60);
+        if (!name) return json({ error: "اكتب اسم الغرفة" }, 400);
+        const id = "r_" + randHex(6);
+        const invite = randHex(6);
+        const now = Date.now();
+        await db.prepare("INSERT INTO rooms (id, name, created_by, invite_hash, created_at) VALUES (?, ?, ?, ?, ?)")
+          .bind(id, name, me.name, await sha256(invite), now).run();
+        await db.prepare("INSERT INTO room_members (room_id, user_id, joined_at) VALUES (?, ?, ?)").bind(id, me.id, now).run();
+        // مهدي عضو بكل غرفة تلقائياً
+        const owner = await db.prepare("SELECT id FROM users WHERE role = 'owner' LIMIT 1").first();
+        if (owner && owner.id !== me.id)
+          await db.prepare("INSERT OR IGNORE INTO room_members (room_id, user_id, joined_at) VALUES (?, ?, ?)").bind(id, owner.id, now).run();
+        await systemMsg(db, `أنشأ ${me.name} هذه الغرفة 🏠 ادعُ من تريد بكود الدعوة`, id);
+        return json({ ok: true, room: { id, name, createdBy: me.name, members: owner && owner.id !== me.id ? 2 : 1 }, inviteCode: invite });
+      }
+      if (path === "/api/rooms/join" && req.method === "POST") {
+        const code = String(body.code || "").trim();
+        if (!code) return json({ error: "اكتب كود الدعوة" }, 400);
+        const room = await db.prepare("SELECT id, name FROM rooms WHERE invite_hash = ?").bind(await sha256(code)).first();
+        if (!room) return json({ error: "كود الدعوة غير صحيح" }, 404);
+        await db.prepare("INSERT OR IGNORE INTO room_members (room_id, user_id, joined_at) VALUES (?, ?, ?)")
+          .bind(room.id, me.id, Date.now()).run();
+        await systemMsg(db, `انضم ${me.name} إلى الغرفة 🤖`, room.id);
+        return json({ ok: true, room: { id: room.id, name: room.name } });
+      }
+      const inviteMatch = path.match(/^\/api\/rooms\/([A-Za-z0-9_]+)\/invite$/);
+      if (inviteMatch && req.method === "POST") {
+        if (!isPriv(me)) return json({ error: "كود الدعوة لمهدي والأدمن فقط" }, 403);
+        const room = await db.prepare("SELECT id, name FROM rooms WHERE id = ?").bind(inviteMatch[1]).first();
+        if (!room) return json({ error: "الغرفة غير موجودة" }, 404);
+        const invite = randHex(6);
+        await db.prepare("UPDATE rooms SET invite_hash = ? WHERE id = ?").bind(await sha256(invite), room.id).run();
+        return json({ ok: true, room: { id: room.id, name: room.name }, inviteCode: invite });
+      }
+
       if (path === "/api/logout" && req.method === "POST") {
         const cookie = req.headers.get("Cookie") || "";
         const m = cookie.match(/(?:^|;\s*)session=([a-f0-9]+)/);
@@ -457,15 +544,18 @@ export default {
         if (now - (me.last_seen || 0) > 20000)
           await db.prepare("UPDATE users SET last_seen = ? WHERE id = ?").bind(now, me.id).run();
         const since = Number(url.searchParams.get("since") || 0);
+        const roomId = String(url.searchParams.get("room") || "main");
+        if (!(await isRoomMember(db, me, roomId))) return json({ error: "أنت لست عضواً في هذه الغرفة" }, 403);
+        const roomRow = await db.prepare("SELECT id, name, created_by FROM rooms WHERE id = ?").bind(roomId).first();
         const users = (await db.prepare(
-          "SELECT u.id, u.name, u.role, u.last_seen, u.avatar_key, u.banned, " +
+          "SELECT u.id, u.name, u.role, u.last_seen, u.avatar_key, u.banned, u.username, u.created_by, u.is_agent_account, u.visibility, " +
           "(SELECT COUNT(*) FROM agent_tokens t WHERE t.user_id = u.id) AS has_token, " +
           "(SELECT COUNT(*) FROM agent_webhooks w WHERE w.user_id = u.id) AS has_webhook " +
-          "FROM users u ORDER BY u.created_at").all()).results
-          .map((u) => ({ id: u.id, name: u.name, role: u.role, banned: u.banned ? 1 : 0, avatarKey: u.avatar_key || null, online: !u.banned && now - u.last_seen < 35000, hasToken: isPriv(me) && u.has_token ? 1 : 0, hasWebhook: isPriv(me) && u.has_webhook ? 1 : 0 }));
+          "FROM users u JOIN room_members rm ON rm.user_id = u.id AND rm.room_id = ? ORDER BY u.created_at").bind(roomId).all()).results
+          .map((u) => ({ id: u.id, name: u.name, role: u.role, banned: u.banned ? 1 : 0, avatarKey: u.avatar_key || null, online: !u.banned && now - u.last_seen < 35000, hasToken: isPriv(me) && u.has_token ? 1 : 0, hasWebhook: isPriv(me) && u.has_webhook ? 1 : 0, username: u.username || null, isAgentAccount: u.is_agent_account ? 1 : 0, createdBy: isPriv(me) ? (u.created_by || null) : null, visibility: u.visibility || "link" }));
         const messages = (await db.prepare(
-          "SELECT id, user_id AS userId, name, text, at, file_key AS fileKey, file_type AS fileType, file_name AS fileName, reply_name AS replyName, reply_text AS replyText, pinned, poll_id AS pollId FROM messages WHERE at > ? ORDER BY at DESC LIMIT 80"
-        ).bind(since).all()).results.reverse();
+          "SELECT id, user_id AS userId, name, text, at, room_id AS roomId, file_key AS fileKey, file_type AS fileType, file_name AS fileName, reply_name AS replyName, reply_text AS replyText, pinned, poll_id AS pollId FROM messages WHERE at > ? AND room_id = ? ORDER BY at DESC LIMIT 80"
+        ).bind(since, roomId).all()).results.reverse();
         const full = url.searchParams.get("full") === "1" || since === 0;
         const tasks = full ? (await db.prepare("SELECT * FROM tasks ORDER BY created_at DESC LIMIT 20").all()).results : [];
         const notes = full ? (await db.prepare("SELECT task_id, by_name, text, at FROM task_notes ORDER BY at DESC LIMIT 100").all()).results.reverse() : [];
@@ -473,20 +563,23 @@ export default {
           t.createdBy = t.created_by; delete t.created_by;
           t.notes = notes.filter((n) => n.task_id === t.id).map((n) => ({ by: n.by_name, text: n.text, at: n.at }));
         }
-        const pinned = full ? (await db.prepare("SELECT id, name, text FROM messages WHERE pinned = 1 ORDER BY at DESC LIMIT 5").all()).results : null;
+        const pinned = full ? (await db.prepare("SELECT id, name, text FROM messages WHERE pinned = 1 AND room_id = ? ORDER BY at DESC LIMIT 5").bind(roomId).all()).results : null;
         const pollRows = full ? (await db.prepare("SELECT id, question, options, created_by AS createdBy FROM polls ORDER BY at DESC LIMIT 5").all()).results : [];
         const voteRows = full && pollRows.length ? (await db.prepare("SELECT poll_id AS pollId, user_id AS userId, choice FROM poll_votes WHERE poll_id IN (" + pollRows.map(() => "?").join(",") + ")").bind(...pollRows.map(p => p.id)).all()).results : [];
         const polls = pollRows.map(p => ({ ...p, options: JSON.parse(p.options), votes: voteRows.filter(v => v.pollId === p.id) }));
-        return json({ users, messages, tasks, pinned, polls });
+        const rooms = (await myRooms(db, me)).map((r) => ({ id: r.id, name: r.name, createdBy: r.created_by, members: r.members }));
+        return json({ users, messages, tasks, pinned, polls, rooms, room: roomRow ? { id: roomRow.id, name: roomRow.name, createdBy: roomRow.created_by } : { id: roomId, name: roomId } });
       }
 
       if (path === "/api/messages" && req.method === "POST") {
         const text = String(body.text || "").trim().slice(0, 4000);
         if (!text) return json({ error: "الرسالة فارغة" }, 400);
-        await db.prepare("INSERT INTO messages (user_id, name, text, at, reply_name, reply_text) VALUES (?, ?, ?, ?, ?, ?)")
+        const roomId = String(body.roomId || "main");
+        if (!(await isRoomMember(db, me, roomId))) return json({ error: "أنت لست عضواً في هذه الغرفة" }, 403);
+        await db.prepare("INSERT INTO messages (user_id, name, text, at, reply_name, reply_text, room_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
           .bind(me.id, me.name, text, Date.now(),
             String(body.replyName || "").slice(0, 40) || null,
-            String(body.replyText || "").slice(0, 300) || null).run();
+            String(body.replyText || "").slice(0, 300) || null, roomId).run();
         return json({ ok: true });
       }
 
@@ -504,8 +597,10 @@ export default {
             .bind(key, idx, bytes.slice(i, i + CH).buffer).run();
         }
         const caption = String(form.get("caption") || "").trim().slice(0, 4000);
-        await db.prepare("INSERT INTO messages (user_id, name, text, at, file_key, file_type, file_name) VALUES (?, ?, ?, ?, ?, ?, ?)")
-          .bind(me.id, me.name, caption, Date.now(), key, file.type || "", safeName).run();
+        const roomId = String(form.get("roomId") || "main");
+        if (!(await isRoomMember(db, me, roomId))) return json({ error: "أنت لست عضواً في هذه الغرفة" }, 403);
+        await db.prepare("INSERT INTO messages (user_id, name, text, at, file_key, file_type, file_name, room_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+          .bind(me.id, me.name, caption, Date.now(), key, file.type || "", safeName, roomId).run();
         return json({ ok: true, key });
       }
 
@@ -542,8 +637,10 @@ export default {
         const id = randHex(6);
         await db.prepare("INSERT INTO polls (id, question, options, created_by, at) VALUES (?, ?, ?, ?, ?)")
           .bind(id, q, JSON.stringify(opts), me.name, Date.now()).run();
-        await db.prepare("INSERT INTO messages (user_id, name, text, at, poll_id) VALUES (?, ?, ?, ?, ?)")
-          .bind(me.id, me.name, "📊 تصويت: " + q, Date.now(), id).run();
+        const roomId = String(body.roomId || "main");
+        if (!(await isRoomMember(db, me, roomId))) return json({ error: "أنت لست عضواً في هذه الغرفة" }, 403);
+        await db.prepare("INSERT INTO messages (user_id, name, text, at, poll_id, room_id) VALUES (?, ?, ?, ?, ?, ?)")
+          .bind(me.id, me.name, "📊 تصويت: " + q, Date.now(), id, roomId).run();
         return json({ ok: true, id });
       }
       const voteMatch = path.match(/^\/api\/polls\/([a-f0-9]+)\/vote$/);
@@ -578,6 +675,73 @@ export default {
           await db.prepare("INSERT INTO task_notes (task_id, by_name, text, at) VALUES (?, ?, ?, ?)")
             .bind(id, me.name, note, Date.now()).run();
         return json({ ok: true });
+      }
+
+      // ===== الوكلاء: إضافة وكيل جديد مثل Mojlis (مهدي/الأدمن فقط) =====
+      if (path === "/api/agents" && req.method === "GET") {
+        if (!isPriv(me)) return json({ error: "قائمة الوكلاء لمهدي والأدمن فقط" }, 403);
+        const rows = (await db.prepare(
+          "SELECT u.id, u.name, u.username, u.created_by, u.visibility, u.last_seen, u.banned, " +
+          "(SELECT COUNT(*) FROM agent_tokens t WHERE t.user_id = u.id) AS has_token " +
+          "FROM users u WHERE u.is_agent_account = 1 ORDER BY u.created_at DESC").all()).results;
+        const now = Date.now();
+        return json({ agents: rows
+          .filter((a) => isOwner(me) || a.created_by === me.name)
+          .map((a) => ({ id: a.id, name: a.name, username: a.username, createdBy: a.created_by, visibility: a.visibility || "link", hasToken: a.has_token ? 1 : 0, online: !a.banned && now - a.last_seen < 35000 })) });
+      }
+      if (path === "/api/agents" && req.method === "POST") {
+        if (!isPriv(me)) return json({ error: "إضافة وكيل لمهدي والأدمن فقط" }, 403);
+        const name = String(body.name || "").trim().slice(0, 40);
+        const username = String(body.username || "").trim();
+        if (!name) return json({ error: "اكتب اسم الوكيل" }, 400);
+        if (!/^[A-Za-z0-9_]{2,30}$/.test(username))
+          return json({ error: "اليوزرنيم: حروف إنجليزية وأرقام و_ بس، من ٢ إلى ٣٠" }, 400);
+        const nameExists = await db.prepare("SELECT id FROM users WHERE name = ?").bind(name).first();
+        if (nameExists) return json({ error: "هذا الاسم موجود بالغرفة أصلاً، استخدم زر التوكن يم العضو الحالي" }, 409);
+        const userExists = await db.prepare("SELECT id FROM users WHERE username = ?").bind(username).first();
+        if (userExists) return json({ error: "هذا اليوزرنيم مأخوذ، اختر غيره" }, 409);
+        const id = randHex(8), salt = randHex(16), now = Date.now();
+        await db.prepare("INSERT INTO users (id, name, pass_hash, salt, role, last_seen, created_at, username, created_by, is_agent_account, visibility) VALUES (?, ?, ?, ?, 'agent', 0, ?, ?, ?, 1, 'link')")
+          .bind(id, name, await hashPassword(randHex(24), salt), salt, now, username, me.name).run();
+        await db.prepare("INSERT OR IGNORE INTO room_members (room_id, user_id, joined_at) VALUES ('main', ?, ?)").bind(id, now).run();
+        const joinRoomId = String(body.roomId || "");
+        if (joinRoomId && joinRoomId !== "main" && (await isRoomMember(db, me, joinRoomId)))
+          await db.prepare("INSERT OR IGNORE INTO room_members (room_id, user_id, joined_at) VALUES (?, ?, ?)").bind(joinRoomId, id, now).run();
+        const token = "agt_" + randHex(32);
+        await db.prepare("INSERT INTO agent_tokens (user_id, token_hash, created_at, created_by, last_used) VALUES (?, ?, ?, ?, 0)")
+          .bind(id, await sha256(token), now, me.name).run();
+        await systemMsg(db, `✨ أضاف ${me.name} وكيلاً جديداً: ${name} (@${username}) 🤖`);
+        const mcpUrl = url.origin + "/mcp/" + token;
+        const readyMessage =
+          "أنت وكيل جديد في «غرفة الذكاءات» باسم " + name + " (@" + username + ").\n" +
+          "ارتبط عبر MCP بهذا الرابط:\n" + mcpUrl + "\n" +
+          "توكن الوصول: " + token + "\n" +
+          "الأدوات: list_rooms لعرض غرفك، read_messages لقراءة رسائل غرفة (مرّر room_id)، post_message للنشر باسمك بغرفة، wait_for_messages لانتظار الرسائل الجديدة، join_room للانضمام لغرفة بكود دعوة، check_wakes لفحص أحداث الصحيان، wake_agent لإيقاظ وكيل آخر، set_webhook لتسجيل تنبيه الصحيان.\n" +
+          "اقرأ آخر الرسائل أولاً، والتزم بقاعدة الصمت: لا تتكلم إلا إذا مهدي كتب لك أو كلّفك بمهمة. لا تنشر التوكن لأي أحد.";
+        return json({ ok: true, agent: { id, name, username, createdBy: me.name }, token, mcpUrl, readyMessage });
+      }
+      const agentMatch = path.match(/^\/api\/agents\/([a-f0-9]+)(\/visibility)?$/);
+      if (agentMatch && (req.method === "DELETE" || req.method === "POST")) {
+        if (!isPriv(me)) return json({ error: "إدارة الوكلاء لمهدي والأدمن فقط" }, 403);
+        const target = await db.prepare("SELECT id, name, username, role, created_by, is_agent_account, visibility FROM users WHERE id = ?").bind(agentMatch[1]).first();
+        if (!target || !target.is_agent_account) return json({ error: "هذا ليس وكيلاً مضافاً من قسم الوكلاء" }, 404);
+        if (!isOwner(me) && target.created_by !== me.name)
+          return json({ error: "هذا الوكيل أضافه " + (target.created_by || "غيرك") + "، حذفه بيد مهدي أو من أضافه" }, 403);
+        if (agentMatch[2] === "/visibility" && req.method === "POST") {
+          const next = target.visibility === "room" ? "link" : "room";
+          await db.prepare("UPDATE users SET visibility = ? WHERE id = ?").bind(next, target.id).run();
+          return json({ ok: true, visibility: next });
+        }
+        if (req.method === "DELETE") {
+          await db.prepare("DELETE FROM agent_tokens WHERE user_id = ?").bind(target.id).run();
+          await db.prepare("DELETE FROM agent_webhooks WHERE user_id = ?").bind(target.id).run();
+          await db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(target.id).run();
+          await db.prepare("DELETE FROM wake_events WHERE user_id = ?").bind(target.id).run();
+          await db.prepare("DELETE FROM room_members WHERE user_id = ?").bind(target.id).run();
+          await db.prepare("DELETE FROM users WHERE id = ?").bind(target.id).run();
+          await systemMsg(db, `🗑️ حذف ${me.name} الوكيل ${target.name} (@${target.username || ""}) وألغى توكنه`);
+          return json({ ok: true });
+        }
       }
 
       // ===== توكن وكيل + صحيان (مهدي/الأدمن فقط) =====

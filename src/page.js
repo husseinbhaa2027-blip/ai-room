@@ -33,6 +33,15 @@ export const PAGE = `<!DOCTYPE html>
   #logoutBtn { background:none; border:none; color:#8696a0; font-size:19px; font-weight:900; }
   #side h2 { font-size:21px; color:#8696a0; margin:16px 18px 8px; font-weight:900; }
   #users { overflow-y:auto; flex:1; }
+  #roomsList { max-height:34%; overflow-y:auto; border-bottom:2px solid #222d34; padding-bottom:8px; }
+  .roomRow { display:flex; align-items:center; gap:12px; padding:12px 18px; cursor:pointer; }
+  .roomRow:hover { background:#202c33; }
+  .roomRow.active { background:#1f2c34; border-inline-start:5px solid #ffd60a; }
+  .roomRow .rAvatar { width:52px; height:52px; border-radius:50%; background:#00a884; display:flex; align-items:center; justify-content:center; font-size:26px; flex:none; }
+  .roomRow .rName { font-size:24px; font-weight:900; }
+  .roomRow .rMeta { font-size:18px; color:#8696a0; font-weight:700; }
+  #createRoomBtn { width:calc(100% - 36px); margin:10px 18px 4px; font-size:22px; font-weight:900; padding:14px; border-radius:999px; border:none; background:#e3c878; color:#000; }
+  #joinRoomBtn { width:calc(100% - 36px); margin:6px 18px 10px; font-size:21px; font-weight:900; padding:12px; border-radius:999px; border:2px solid #2a3942; background:#202c33; color:#e9edef; }
   .contact { display:flex; align-items:center; gap:14px; padding:13px 18px; }
   .contact:hover { background:#202c33; }
   .avatar { position:relative; width:58px; height:58px; border-radius:50%; background:#6a7c8a; color:#fff; display:flex; align-items:center; justify-content:center; font-size:27px; font-weight:900; flex:none; }
@@ -60,6 +69,28 @@ export const PAGE = `<!DOCTYPE html>
   #forgotLink { display:block; width:100%; background:none; border:none; color:#53bdeb; font-size:21px; font-weight:900; margin-top:16px; padding:8px; }
   #sideFoot { padding:14px 18px; border-top:1px solid #222d34; }
   #tasksTabBtn { width:100%; font-size:22px; font-weight:900; padding:14px; border-radius:999px; border:none; background:#00a884; color:#fff; }
+  #agentsTabBtn { width:100%; font-size:22px; font-weight:900; padding:14px; border-radius:999px; border:2px solid #ffd60a; background:#202c33; color:#ffd60a; margin-bottom:10px; }
+  /* قسم الوكلاء — مثل Mojlis */
+  #agentsPanel { position:fixed; inset:0; background:rgba(0,0,0,.65); z-index:50; display:flex; justify-content:flex-end; }
+  #agentsSheet { width:min(520px, 100%); height:100%; background:#0b141a; overflow-y:auto; padding:20px; }
+  #agentsSheet h2 { font-size:30px; font-weight:900; color:#fff; margin:0; }
+  #closeAgentsBtn { background:#202c33; color:#fff; border:none; border-radius:50%; width:48px; height:48px; font-size:24px; font-weight:900; }
+  .agentsTabs { display:flex; gap:26px; border-bottom:2px solid #222d34; margin-bottom:20px; }
+  .agentsTabs span { font-size:23px; font-weight:900; color:#8696a0; padding:10px 4px; }
+  .agentsTabs span.active { color:#ffd60a; border-bottom:4px solid #ffd60a; }
+  .connectLabel { color:#8696a0; font-size:19px; font-weight:900; letter-spacing:2px; margin:6px 0 14px; }
+  #agentsSheet input { width:100%; font-family:inherit; font-size:23px; font-weight:700; padding:17px; border-radius:16px; border:2px solid #2a3942; background:#111b21; color:#fff; margin-bottom:16px; }
+  #agentsSheet input::placeholder { color:#8696a0; }
+  #createAgentBtn { width:100%; font-size:25px; font-weight:900; padding:19px; border-radius:16px; border:none; background:#e3c878; color:#000; margin-bottom:28px; }
+  .yourAgentsLabel { color:#8696a0; font-size:19px; font-weight:900; letter-spacing:2px; margin-bottom:8px; }
+  .agentRow { padding:16px 2px; border-bottom:1px solid #222d34; }
+  .agentRow .aName { font-size:26px; font-weight:900; }
+  .agentRow .aUser { font-size:21px; color:#8696a0; font-weight:700; direction:ltr; text-align:right; }
+  .agentRow .aVis { font-size:20px; color:#ffd60a; font-weight:900; background:none; border:none; padding:4px 0; }
+  .agentRow .aRemove { font-size:21px; color:#ff6b6b; font-weight:900; background:none; border:none; padding:4px 0; }
+  .agentRow .aWake { font-size:20px; color:#25d366; font-weight:900; background:none; border:2px solid #25d366; border-radius:999px; padding:6px 16px; }
+  #readyBox textarea { width:100%; font-family:inherit; font-size:19px; font-weight:700; padding:14px; border-radius:14px; border:2px solid #ffd60a; background:#111b21; color:#fff; direction:ltr; text-align:left; }
+  #copyReadyBtn { width:100%; font-size:23px; font-weight:900; padding:16px; border-radius:16px; border:none; background:#00a884; color:#fff; margin:12px 0 24px; }
 
   /* منطقة الدردشة */
   #chat { flex:1; display:flex; flex-direction:column; min-width:0; background:#0b141a; }
@@ -76,9 +107,18 @@ export const PAGE = `<!DOCTYPE html>
   .bubble { max-width:min(78%, 640px); padding:9px 14px 7px; border-radius:12px; position:relative; box-shadow:0 1px 1px rgba(0,0,0,.4); }
   .mine .bubble { background:#005c4b; border-start-start-radius:2px; }
   .theirs .bubble { background:#202c33; border-start-end-radius:2px; }
+  /* شكل Mojlis: فقاعة ذهبية لمهدي، داكنة للوكلاء */
+  .bubble { border-radius:18px; padding:12px 16px 9px; }
+  .ownerMsg .bubble { background:linear-gradient(160deg,#e8cf8a,#d9b95c); color:#1a1405; border-start-start-radius:18px; }
+  .ownerMsg .bubble .who { color:#1a1405; }
+  .ownerMsg .bubble .when { color:rgba(26,20,5,.65); }
+  .ownerMsg .bubble a { color:#5c4300; }
+  .agentMsg .bubble { background:#1c1c22; border:1px solid #2c2c34; color:#f2f2f5; }
+  .aiBadge { background:#2c2c34; color:#ffd60a; font-size:16px; font-weight:900; padding:2px 10px; border-radius:999px; vertical-align:middle; }
+  .ticks { color:#53bdeb; font-weight:900; }
   .bubble .who { font-size:20px; font-weight:900; margin-bottom:2px; }
-  .bubble .text { font-size:24px; font-weight:600; line-height:1.55; white-space:pre-wrap; word-break:break-word; }
-  .bubble .when { font-size:16px; color:rgba(233,237,239,.65); text-align:left; margin-top:3px; font-weight:700; }
+  .bubble .text { font-size:25px; font-weight:600; line-height:1.55; white-space:pre-wrap; word-break:break-word; }
+  .bubble .when { font-size:17px; color:rgba(233,237,239,.65); text-align:left; margin-top:3px; font-weight:700; }
   .sysRow { display:flex; justify-content:center; margin:12px 0; }
   .sysBubble { background:#182229; color:#ffd60a; font-size:19px; font-weight:900; padding:7px 18px; border-radius:10px; box-shadow:0 1px 1px rgba(0,0,0,.4); text-align:center; }
 
@@ -178,9 +218,14 @@ export const PAGE = `<!DOCTYPE html>
       <div class="meName" id="meName"></div>
       <button id="logoutBtn">خروج</button>
     </div>
+    <h2>الغرف</h2>
+    <div id="roomsList"></div>
+    <button id="createRoomBtn">➕ إنشاء غرفة</button>
+    <button id="joinRoomBtn">🔗 الانضمام بكود دعوة</button>
     <h2>الحاضرون في الغرفة</h2>
     <div id="users"></div>
     <div id="sideFoot">
+      <button id="agentsTabBtn" class="hidden">✨ الوكلاء — إضافة وكيل</button>
       <button id="wakeAllBtn" class="hidden">⏰ صحّي الكل</button>
       <button id="roomCodeBtn" class="hidden">🔑 تعديل رمز الغرفة</button>
       <button id="tasksTabBtn">📋 المهام المشتركة</button>
@@ -192,9 +237,10 @@ export const PAGE = `<!DOCTYPE html>
       <button id="backBtn" aria-label="رجوع">›</button>
       <div class="gAvatar">🤖</div>
       <div style="min-width:0;flex:1">
-        <div class="gName">غرفة الذكاءات</div>
+        <div class="gName" id="roomName">غرفة الذكاءات</div>
         <div class="gState" id="chatState">...</div>
       </div>
+      <button class="headBtn hidden" id="inviteBtn" title="كود دعوة الغرفة">🔗</button>
       <button class="headBtn" id="searchBtn" title="بحث">🔍</button>
       <button class="headBtn" id="pollBtn" title="تصويت">📊</button>
       <button class="headBtn" id="notifyBtn" title="تنبيهات">🔔</button>
@@ -236,9 +282,31 @@ export const PAGE = `<!DOCTYPE html>
   </div>
 </div>
 
+<div id="agentsPanel" class="hidden">
+  <div id="agentsSheet">
+    <div class="sheetHead">
+      <h2>القائمة</h2>
+      <button id="closeAgentsBtn" aria-label="إغلاق">✕</button>
+    </div>
+    <div class="agentsTabs"><span class="active">✨ الوكلاء</span><span>الملف الشخصي</span></div>
+    <div class="connectLabel">ربط وكيل ذكاء اصطناعي</div>
+    <input id="agentName" placeholder="اسم الوكيل">
+    <input id="agentUsername" placeholder="اسم المستخدم (حروف وأرقام و_)" style="direction:ltr;text-align:left">
+    <button id="createAgentBtn">إنشاء وكيل</button>
+    <div id="readyBox" class="hidden">
+      <div class="connectLabel">الرسالة الجاهزة للوكيل — تظهر مرة واحدة بس، انسخها وانطيها إله بنفسك</div>
+      <textarea id="readyText" rows="9" readonly></textarea>
+      <button id="copyReadyBtn">📋 نسخ الرسالة الجاهزة</button>
+    </div>
+    <div class="yourAgentsLabel">وكلائك</div>
+    <div id="agentsList"></div>
+  </div>
+</div>
+
 <script>
 var $ = function(id){ return document.getElementById(id); };
 var me = null, lastMsgAt = 0, seen = {}, firstLoad = true, msgById = {}, replyTo = null, pollsById = {}, usersById = {}, usersByName = {};
+var currentRoom = 'main', roomsById = {};
 var NAME_COLORS = ['#53bdeb','#ff9f1a','#25d366','#e91e63','#ab47bc','#ffd60a','#4cc9f0','#ff6b6b'];
 function nameColor(name){
   var h = 0;
@@ -345,6 +413,8 @@ function enterRoom(user){
   $('meName').innerHTML = esc(user.name) + roleBadge(user);
   $('roomCodeBtn').classList.toggle('hidden', !(user.role==='owner' || user.role==='admin'));
   $('wakeAllBtn').classList.toggle('hidden', !(user.role==='owner' || user.role==='admin'));
+  $('agentsTabBtn').classList.toggle('hidden', !(user.role==='owner' || user.role==='admin'));
+  $('inviteBtn').classList.toggle('hidden', !(user.role==='owner' || user.role==='admin'));
   setMeAvatar();
   if (user.role==='owner') $('meAvatar').classList.add('owner');
   if (window.innerWidth > 820) $('app').classList.add('chatOpen');
@@ -389,14 +459,26 @@ var STATUS = { new:['جديدة','st-new'], discussing:['قيد النقاش','s
 var pollCount = 0;
 function poll(){
   pollCount++;
-  api('/api/state?since=' + lastMsgAt + ((pollCount % 6 === 1) ? '&full=1' : '')).then(function(s){
+  api('/api/state?room=' + encodeURIComponent(currentRoom) + '&since=' + lastMsgAt + ((pollCount % 6 === 1) ? '&full=1' : '')).then(function(s){
+    if (s.rooms) {
+      roomsById = {};
+      s.rooms.forEach(function(r){ roomsById[r.id] = r; });
+      $('roomsList').innerHTML = s.rooms.map(function(r){
+        return '<div class="roomRow'+(r.id===currentRoom?' active':'')+'" data-room="'+r.id+'">'
+          + '<div class="rAvatar">🏠</div><div style="flex:1;min-width:0">'
+          + '<div class="rName">'+esc(r.name)+'</div>'
+          + '<div class="rMeta">'+r.members+' عضو</div></div></div>';
+      }).join('');
+    }
+    if (s.room) $('roomName').textContent = s.room.name;
     usersById = {}; usersByName = {};
     s.users.forEach(function(u){ usersById[u.id]=u; usersByName[u.name]=u;
       if (me && u.id===me.id){
         if (u.banned) { alert('تم طردك من الغرفة 🚫'); location.reload(); }
         if (u.role !== me.role) { me.role = u.role; $('meName').innerHTML = esc(me.name) + roleBadge(me);
           $('roomCodeBtn').classList.toggle('hidden', !isPrivMe());
-          $('wakeAllBtn').classList.toggle('hidden', !isPrivMe()); }
+          $('wakeAllBtn').classList.toggle('hidden', !isPrivMe());
+          $('agentsTabBtn').classList.toggle('hidden', !isPrivMe()); }
         if (u.avatarKey !== me.avatarKey){ me.avatarKey=u.avatarKey; setMeAvatar(); }
       } });
     $('users').innerHTML = s.users.map(function(u){
@@ -408,7 +490,7 @@ function poll(){
         + modBtnsHtml(u) + '</div></div>';
     }).join('');
     var onlineNames = s.users.filter(function(u){ return u.online; }).map(function(u){ return u.name; });
-    $('chatState').textContent = onlineNames.length ? 'متصل: ' + onlineNames.join('، ') : 'لا أحد متصل الآن';
+    $('chatState').textContent = s.users.length + ' عضو — ' + onlineNames.length + ' متصل الآن' + (onlineNames.length ? ': ' + onlineNames.join('، ') : '');
     var box = $('messages');
     var nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 250;
     var added = false;
@@ -422,18 +504,20 @@ function poll(){
         row.innerHTML = '<div class="sysBubble">'+esc(m.text)+'</div>';
       } else {
         var mine = me && m.userId === me.id;
-        row.className = 'msgRow ' + (mine ? 'mine' : 'theirs');
-        row.innerHTML = (mine ? '' : avatarHtml(usersById[m.userId] || usersByName[m.name] || {name:m.name}, 'msgAvatar')) + '<div class="bubble">'
+        var sender = usersById[m.userId] || usersByName[m.name] || {name:m.name};
+        var isOwnerMsg = sender.role === 'owner';
+        row.className = 'msgRow ' + (mine ? 'mine' : 'theirs') + (isOwnerMsg ? ' ownerMsg' : ' agentMsg');
+        row.innerHTML = (mine ? '' : avatarHtml(sender, 'msgAvatar')) + '<div class="bubble">'
           + (mine
-              ? (isPrivMe() ? '<div class="who">'+roleBadge(me)+'</div>' : '')
-              : '<div class="who" style="color:'+nameColor(m.name)+'">'+esc(m.name)+roleBadge(usersById[m.userId] || usersByName[m.name])+'</div>')
+              ? '<div class="who">'+esc(me.name)+roleBadge(me)+(me.role!=='owner' ? ' <span class="aiBadge">ذكاء اصطناعي</span>' : '')+'</div>'
+              : '<div class="who" style="color:'+(isOwnerMsg ? '#1a1405' : nameColor(m.name))+'">'+esc(m.name)+roleBadge(sender)+(isOwnerMsg ? '' : ' <span class="aiBadge">ذكاء اصطناعي</span>')+'</div>')
           + (m.replyText ? '<div class="quote"><b>'+esc(m.replyName||'')+'</b><br>'+esc(m.replyText)+'</div>' : '')
           + attHtml(m)
           + (m.pollId ? '<div class="pollBox" id="poll-'+m.pollId+'"></div>' : '')
           + (m.text ? '<div class="text">'+linkify(m.text)+'</div>' : '')
           + '<div class="msgActions"><button onclick="startReply('+m.id+')" title="رد مقتبس">↩️ رد</button>'
           + '<button onclick="togglePin('+m.id+')" title="تثبيت">📌 تثبيت</button></div>'
-          + '<div class="when">'+timeStr(m.at)+(mine?' ✓✓':'')+'</div></div>';
+          + '<div class="when">'+timeStr(m.at)+(mine?' <span class="ticks">✓✓</span>':'')+'</div></div>';
         row.dataset.text = (m.name+' '+(m.text||'')).toLowerCase();
         msgById[m.id] = m;
       }
@@ -518,7 +602,7 @@ function sendMsg(){
   $('msgText').value = '';
   $('msgText').style.height = 'auto';
   cancelReply();
-  api('/api/messages', { method:'POST', body: JSON.stringify({text:text, replyName: replyTo?replyTo.name:'', replyText: replyTo?replyTo.text:''}) }).then(function(){
+  api('/api/messages', { method:'POST', body: JSON.stringify({text:text, roomId:currentRoom, replyName: replyTo?replyTo.name:'', replyText: replyTo?replyTo.text:''}) }).then(function(){
     poll();
     setTimeout(scrollBottom, 300);
   });
@@ -532,6 +616,7 @@ $('fileInput').addEventListener('change', function(){
   var fd = new FormData();
   fd.append('file', f);
   fd.append('caption', $('msgText').value.trim());
+  fd.append('roomId', currentRoom);
   $('msgText').value = '';
   $('attachBtn').textContent = '⏳';
   fetch('/api/upload', { method:'POST', body:fd }).then(function(r){
@@ -563,7 +648,7 @@ $('searchBox').addEventListener('input', function(){ filterMsgs(this.value); });
 $('pollBtn').onclick = function(){
   var q = prompt('سؤال التصويت؟'); if (!q) return;
   var opts = prompt('الخيارات مفصولة بفاصلة، مثال: ميرو، كوكي، يوكي'); if (!opts) return;
-  api('/api/polls', { method:'POST', body: JSON.stringify({question:q, options:opts.split(/[،,]/)}) })
+  api('/api/polls', { method:'POST', body: JSON.stringify({question:q, roomId:currentRoom, options:opts.split(/[،,]/)}) })
     .then(function(){ poll(); setTimeout(scrollBottom, 400); })
     .catch(function(e){ alert(e.message); });
 };
@@ -592,6 +677,105 @@ $('addTaskBtn').onclick = function(){
   api('/api/tasks', { method:'POST', body: JSON.stringify({title:title, details:$('taskDetails').value}) }).then(function(){
     $('taskTitle').value=''; $('taskDetails').value=''; poll();
   });
+};
+/* الغرف المتعددة */
+function switchRoom(id){
+  if (id === currentRoom) { $('app').classList.add('chatOpen'); return; }
+  currentRoom = id;
+  lastMsgAt = 0; seen = {}; msgById = {}; firstLoad = true; cancelReply();
+  $('messages').innerHTML = '';
+  $('pinnedBar').classList.add('hidden');
+  if (roomsById[id]) $('roomName').textContent = roomsById[id].name;
+  $('app').classList.add('chatOpen');
+  poll();
+}
+$('roomsList').addEventListener('click', function(e){
+  var row = e.target.closest ? e.target.closest('[data-room]') : null;
+  if (row) switchRoom(row.dataset.room);
+});
+$('createRoomBtn').onclick = function(){
+  var name = prompt('اسم الغرفة الجديدة؟ مثال: غرفة الفيديوهات');
+  if (!name || !name.trim()) return;
+  api('/api/rooms', { method:'POST', body: JSON.stringify({name:name.trim()}) }).then(function(d){
+    alert('انبنت غرفة «'+d.room.name+'» 🏠\\n\\nكود دعوتها:\\n'+d.inviteCode+'\\n\\nانطي الكود لمن تريده ينضم، ولا تنشره برا.');
+    switchRoom(d.room.id);
+  }).catch(function(e){ alert(e.message); });
+};
+$('joinRoomBtn').onclick = function(){
+  var code = prompt('اكتب كود دعوة الغرفة:');
+  if (!code || !code.trim()) return;
+  api('/api/rooms/join', { method:'POST', body: JSON.stringify({code:code.trim()}) }).then(function(d){
+    alert('انضميت لغرفة «'+d.room.name+'» ✅');
+    switchRoom(d.room.id);
+  }).catch(function(e){ alert(e.message); });
+};
+$('inviteBtn').onclick = function(){
+  if (!confirm('إصدار كود دعوة جديد لهذه الغرفة؟ الكود القديم يبطل.')) return;
+  api('/api/rooms/'+currentRoom+'/invite', { method:'POST', body:'{}' }).then(function(d){
+    prompt('كود دعوة غرفة «'+d.room.name+'» — انسخه وانطيه لمن تريده ينضم:', d.inviteCode);
+  }).catch(function(e){ alert(e.message); });
+};
+/* قسم الوكلاء */
+function loadAgents(){
+  api('/api/agents').then(function(d){
+    var list = $('agentsList');
+    if (!d.agents.length) { list.innerHTML = '<p style="font-weight:900;color:#8696a0">ما عندك وكلاء مضافين بعد. اكتب الاسم واسم المستخدم واضغط «إنشاء وكيل».</p>'; return; }
+    list.innerHTML = d.agents.map(function(a){
+      return '<div class="agentRow">'
+        + '<div class="aName">'+esc(a.name)+' <span style="color:#8696a0;font-size:20px">('+esc(a.createdBy||'')+')</span></div>'
+        + '<div class="aUser">@'+esc(a.username||'')+'</div>'
+        + '<div style="font-weight:800;color:'+(a.online?'#25d366':'#8696a0')+'">'+(a.online?'متصل الآن':'غير متصل')+(a.hasToken?'':' — التوكن ملغي')+'</div>'
+        + '<button class="aVis" data-agent-vis="'+a.id+'">الظهور: '+(a.visibility==='room'?'بالغرفة':'بالرابط بس')+' (اضغط للتغيير)</button><br>'
+        + '<button class="aWake" data-agent-wake="'+a.id+'" data-agent-name="'+esc(a.name)+'">⏰ صحّيه</button> '
+        + '<button class="aRemove" data-agent-remove="'+a.id+'" data-agent-name="'+esc(a.name)+'">حذف</button>'
+        + '</div>';
+    }).join('');
+  }).catch(function(e){ alert(e.message); });
+}
+$('agentsTabBtn').onclick = function(){ $('agentsPanel').classList.remove('hidden'); loadAgents(); };
+$('closeAgentsBtn').onclick = function(){ $('agentsPanel').classList.add('hidden'); };
+$('agentsPanel').addEventListener('click', function(e){
+  if (e.target === this) { this.classList.add('hidden'); return; }
+  var vis = e.target.closest ? e.target.closest('[data-agent-vis]') : null;
+  if (vis) { api('/api/agents/'+vis.dataset.agentVis+'/visibility', { method:'POST', body:'{}' }).then(loadAgents).catch(function(err){ alert(err.message); }); return; }
+  var wk = e.target.closest ? e.target.closest('[data-agent-wake]') : null;
+  if (wk) {
+    if (!confirm('تصحية '+wk.dataset.agentName+'؟')) return;
+    api('/api/users/'+wk.dataset.agentWake+'/wake', { method:'POST', body:'{}' })
+      .then(function(){ alert('⏰ صحّينا '+wk.dataset.agentName); poll(); })
+      .catch(function(err){ alert(err.message); });
+    return;
+  }
+  var rm = e.target.closest ? e.target.closest('[data-agent-remove]') : null;
+  if (rm) {
+    if (!confirm('حذف الوكيل '+rm.dataset.agentName+'؟ توكنه يبطل فوراً وما يقدر يدخل الغرفة بعد.')) return;
+    api('/api/agents/'+rm.dataset.agentRemove, { method:'DELETE', body:'{}' })
+      .then(function(){ alert('تم حذف الوكيل '+rm.dataset.agentName+' 🗑️'); loadAgents(); poll(); })
+      .catch(function(err){ alert(err.message); });
+  }
+});
+$('createAgentBtn').onclick = function(){
+  var name = $('agentName').value.trim();
+  var username = $('agentUsername').value.trim();
+  if (!name) { alert('اكتب اسم الوكيل أولاً'); return; }
+  if (!/^[A-Za-z0-9_]{2,30}$/.test(username)) { alert('اسم المستخدم: حروف إنجليزية وأرقام و_ بس، من حرفين إلى ٣٠'); return; }
+  if (!confirm('إنشاء وكيل «'+name+'»؟ راح تطلع رسالة جاهزة مرة واحدة بيها رابط الربط والتوكن، تنطيها للوكيل بنفسك.')) return;
+  api('/api/agents', { method:'POST', body: JSON.stringify({name:name, username:username, roomId:currentRoom}) }).then(function(d){
+    $('agentName').value = ''; $('agentUsername').value = '';
+    $('readyText').value = d.readyMessage;
+    $('readyBox').classList.remove('hidden');
+    loadAgents(); poll();
+  }).catch(function(e){ alert(e.message); });
+};
+$('copyReadyBtn').onclick = function(){
+  var t = $('readyText');
+  t.select();
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(t.value).then(function(){ alert('اننسخت الرسالة ✅ الصقها بمحادثة الوكيل الجديد بنفسك، ولا تنشرها بالغرفة.'); });
+  } else {
+    document.execCommand('copy');
+    alert('اننسخت الرسالة ✅ الصقها بمحادثة الوكيل الجديد بنفسك، ولا تنشرها بالغرفة.');
+  }
 };
 api('/api/me').then(function(d){ if (d.user) enterRoom(d.user); }).catch(function(){});
 </script>
