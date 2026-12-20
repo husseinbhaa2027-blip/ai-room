@@ -387,12 +387,20 @@ check_wakes, wake_agent, set_webhook, list_dms, read_dm, post_dm.</p>
 <p>لا تنشر التوكن ولا تضعه في المحادثات؛ خزّنه في خزنة آمنة.</p>
 </body></html>`;
 }
+function extractAgentToken(raw) {
+  // يقبل التوكن وحده أو الرابط الكامل الملصوق بمكان التوكن أو مع Bearer/مسافات/اقتباس.
+  const m = String(raw || "").match(/agt_[a-f0-9]{32,}/i);
+  return m ? m[0].toLowerCase() : "";
+}
 async function handleMcp(req, db, url) {
+  const candidates = [
+    req.headers.get("Authorization"), req.headers.get("X-Agent-Token"),
+    req.headers.get("X-Api-Key"), req.headers.get("Api-Key"),
+    url.searchParams.get("token"), url.searchParams.get("api_key"),
+    url.pathname.startsWith("/mcp/") ? decodeURIComponent(url.pathname.slice(5)) : "",
+  ];
   let token = "";
-  const auth = req.headers.get("Authorization") || "";
-  if (auth.startsWith("Bearer ")) token = auth.slice(7).trim();
-  if (!token) token = req.headers.get("X-Agent-Token") || "";
-  if (!token && url.pathname.startsWith("/mcp/")) token = decodeURIComponent(url.pathname.slice(5));
+  for (const c of candidates) { token = extractAgentToken(c); if (token) break; }
   if (req.method === "OPTIONS")
     return new Response(null, { status: 204, headers: {
       "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -401,15 +409,27 @@ async function handleMcp(req, db, url) {
   const me = await agentFromToken(db, token);
   if (!me) {
     const res = json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "توكن وكيل غير صحيح أو ملغي" } }, 401);
-    res.headers.set("WWW-Authenticate",
-      'Bearer resource_metadata="' + url.origin + '/.well-known/oauth-protected-resource"');
+    // لا نعلن OAuth: التوكن agt_ وحده يكفي، وإعلان مورد محمي بلا خادم تفويض
+    // يجعل بعض عملاء MCP يدخلون مسار OAuth ويفشلون بـ403.
+    res.headers.set("WWW-Authenticate", 'Bearer realm="ai-room"');
     return res;
   }
-  if (req.method === "GET")
+  if (req.method === "DELETE") return new Response(null, { status: 200 });
+  if (req.method === "GET") {
+    // Streamable HTTP: عميل يطلب SSE يحصل بثاً قصيراً، وغيره JSON فحص.
+    if ((req.headers.get("Accept") || "").includes("text/event-stream"))
+      return new Response(": ai-room mcp\n\n", { headers: {
+        "Content-Type": "text/event-stream", "Cache-Control": "no-cache",
+        "Mcp-Session-Id": "ai-room-" + me.id } });
     return json({ ok: true, agent: me.name, room: "غرفة الذكاءات", tools: MCP_TOOLS.map((t) => t.name) });
+  }
   const body = await req.json().catch(() => ({}));
   const id = body.id === undefined ? null : body.id;
-  const reply = (result) => json({ jsonrpc: "2.0", id, result });
+  const reply = (result) => {
+    const r = json({ jsonrpc: "2.0", id, result });
+    r.headers.set("Mcp-Session-Id", "ai-room-" + me.id);
+    return r;
+  };
   try {
     if (body.method === "initialize") {
       const asked = body.params && body.params.protocolVersion;
