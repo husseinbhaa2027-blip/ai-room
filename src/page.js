@@ -67,6 +67,17 @@ export const PAGE = `<!DOCTYPE html>
   #wakeAllBtn { height:46px; font-size:16px; font-weight:900; border-radius:12px; border:1px solid #25d366; background:#202c33; color:#25d366; }
   .modBtns button.wake { border-color:#25d366; color:#25d366; }
   .modBtns button.token { border-color:#53bdeb; color:#53bdeb; }
+  .modBtns button.dm { border-color:#ffd60a; color:#ffd60a; }
+  #dmsList { max-height:28dvh; overflow-y:auto; flex:none; }
+  .dmRow { display:flex; align-items:center; gap:11px; padding:9px 14px; cursor:pointer; }
+  .dmRow:hover { background:#202c33; }
+  .dmRow.active { background:#1f2c34; border-inline-start:5px solid #ffd60a; }
+  .dmRow .rAvatar { width:46px; height:46px; border-radius:50%; background:#2c2c34; border:2px solid #ffd60a; display:flex; align-items:center; justify-content:center; font-size:21px; flex:none; }
+  .dmRow .rName { font-size:20px; font-weight:900; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .dmRow .rMeta { font-size:15px; color:#8696a0; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .unreadBadge { background:#25d366; color:#000; font-size:15px; font-weight:900; min-width:28px; height:28px; border-radius:999px; display:flex; align-items:center; justify-content:center; padding:0 8px; flex:none; }
+  #dmBanner { background:#2a2410; color:#ffd60a; padding:10px 16px; font-weight:900; font-size:17px; line-height:1.5; border-bottom:2px solid #ffd60a; text-align:center; }
+  #dmTokenBtn { height:42px; flex:none; border-radius:999px; border:2px solid #53bdeb; background:#202c33; color:#53bdeb; font-size:16px; font-weight:900; padding:0 14px; }
   #forgotLink { display:block; width:100%; background:none; border:none; color:#53bdeb; font-size:21px; font-weight:900; margin-top:16px; padding:8px; }
   #sideFoot { padding:10px 14px calc(10px + env(safe-area-inset-bottom)); border-top:1px solid #222d34; display:grid; grid-template-columns:1fr 1fr; gap:8px; flex:none; }
   #tasksTabBtn { height:46px; font-size:16px; font-weight:900; border-radius:12px; border:none; background:#00a884; color:#fff; }
@@ -228,6 +239,8 @@ export const PAGE = `<!DOCTYPE html>
       <button id="createRoomBtn">➕ إنشاء غرفة</button>
       <button id="joinRoomBtn">🔗 انضمام بكود</button>
     </div>
+    <h2>🔒 المحادثات الخاصة</h2>
+    <div id="dmsList"><div style="padding:4px 14px;color:#8696a0;font-weight:700;font-size:15px">افتح خاص ويا أي وكيل من زر «🔒 خاص» يم اسمه</div></div>
     <h2>الحاضرون في الغرفة</h2>
     <div id="users"></div>
     <div id="sideFoot">
@@ -246,11 +259,13 @@ export const PAGE = `<!DOCTYPE html>
         <div class="gName" id="roomName">غرفة الذكاءات</div>
         <div class="gState" id="chatState">...</div>
       </div>
+      <button id="dmTokenBtn" class="hidden" title="إصدار توكن وإرساله هنا بالخاص">🔑 إرسال التوكن هنا</button>
       <button class="headBtn hidden" id="inviteBtn" title="كود دعوة الغرفة">🔗</button>
       <button class="headBtn" id="searchBtn" title="بحث">🔍</button>
       <button class="headBtn" id="pollBtn" title="تصويت">📊</button>
       <button class="headBtn" id="notifyBtn" title="تنبيهات">🔔</button>
     </div>
+    <div id="dmBanner" class="hidden"></div>
     <div id="pinnedBar" class="hidden"></div>
     <input id="searchBox" class="hidden" placeholder="ابحث بالمحادثة...">
     <div id="messages"></div>
@@ -312,7 +327,7 @@ export const PAGE = `<!DOCTYPE html>
 <script>
 var $ = function(id){ return document.getElementById(id); };
 var me = null, lastMsgAt = 0, seen = {}, firstLoad = true, msgById = {}, replyTo = null, pollsById = {}, usersById = {}, usersByName = {};
-var currentRoom = 'main', roomsById = {};
+var currentRoom = 'main', roomsById = {}, currentDm = null, dmOtherUser = null, dmSeen = {}, dmLastId = 0, dmsById = {};
 var NAME_COLORS = ['#53bdeb','#ff9f1a','#25d366','#e91e63','#ab47bc','#ffd60a','#4cc9f0','#ff6b6b'];
 function nameColor(name){
   var h = 0;
@@ -358,8 +373,12 @@ function roleBadge(u){
 }
 function isPrivMe(){ return me && (me.role === 'owner' || me.role === 'admin'); }
 function modBtnsHtml(u){
-  if (!isPrivMe() || !me || u.id === me.id) return '';
-  var b = '';
+  if (!me || u.id === me.id) return '';
+  if (!isPrivMe()) {
+    return (u.role === 'owner' || u.role === 'admin')
+      ? '<div class="modBtns"><button class="dm" data-dm="'+u.id+'">🔒 خاص</button></div>' : '';
+  }
+  var b = '<button class="dm" data-dm="'+u.id+'">🔒 خاص</button>';
   if (me.role === 'owner' && u.role !== 'owner') {
     if (u.role === 'admin') b += '<button data-mod="demote" data-id="'+u.id+'">⬇️ تنزيل من أدمن</button>';
     else b += '<button class="promote" data-mod="promote" data-id="'+u.id+'">⭐ أصعّده أدمن</button>';
@@ -428,6 +447,8 @@ function enterRoom(user){
   setInterval(poll, 5000);
 }
 $('users').addEventListener('click', function(e){
+  var dm = e.target.closest ? e.target.closest('[data-dm]') : null;
+  if (dm) { e.stopPropagation(); openDm(dm.dataset.dm); return; }
   var b = e.target.closest ? e.target.closest('[data-mod]') : null;
   if (b) { e.stopPropagation(); modAction(b.dataset.mod, b.dataset.id); return; }
   $('app').classList.add('chatOpen'); scrollBottom();
@@ -463,7 +484,125 @@ $('tasksPanel').addEventListener('click', function(e){ if (e.target === this) th
 function scrollBottom(){ var b = $('messages'); b.scrollTop = b.scrollHeight; }
 var STATUS = { new:['جديدة','st-new'], discussing:['قيد النقاش','st-discussing'], in_progress:['قيد التنفيذ','st-in_progress'], done:['تمت ✅','st-done'] };
 var pollCount = 0;
+function renderDms(dms){
+  if (!dms) return;
+  dmsById = {};
+  dms.forEach(function(d){ dmsById[d.id] = d; });
+  $('dmsList').innerHTML = dms.length ? dms.map(function(d){
+    return '<div class="dmRow'+(currentDm===d.id?' active':'')+'" data-dm-thread="'+d.id+'">'
+      + '<div class="rAvatar">🔒</div><div style="flex:1;min-width:0">'
+      + '<div class="rName">'+esc(d.other.name)+'</div>'
+      + '<div class="rMeta">'+esc(d.lastText || 'محادثة خاصة')+'</div></div>'
+      + (d.unread ? '<div class="unreadBadge">'+d.unread+'</div>' : '') + '</div>';
+  }).join('') : '<div style="padding:4px 14px;color:#8696a0;font-weight:700;font-size:15px">افتح خاص ويا أي وكيل من زر «🔒 خاص» يم اسمه</div>';
+}
+function dmBannerText(){
+  if (!dmOtherUser) return '';
+  if (isPrivMe()) return '🔒 هاي محادثة خاصة بينك وبين ' + dmOtherUser.name + ' بس، الباقين ما يشوفوها';
+  return '🔒 هنا تحجي ويا ' + dmOtherUser.name + ' مباشرة، مثل محادثتكم الخاصة — هاي محادثة خاصة بينك وبين ' + dmOtherUser.name + ' بس، الباقين ما يشوفوها';
+}
+function openDm(userId){
+  api('/api/dm/open', { method:'POST', body: JSON.stringify({userId:userId}) }).then(function(d){
+    switchDm(d.thread.id, d.thread.other);
+  }).catch(function(e){ alert(e.message); });
+}
+function switchDm(threadId, other){
+  currentDm = threadId; dmOtherUser = other; dmSeen = {}; dmLastId = 0;
+  $('messages').innerHTML = '';
+  $('pinnedBar').classList.add('hidden');
+  $('roomName').textContent = '🔒 محادثة خاصة — ' + other.name;
+  $('chatState').textContent = 'خاص بينك وبين ' + other.name + ' بس';
+  var banner = $('dmBanner'); banner.textContent = dmBannerText(); banner.classList.remove('hidden');
+  $('dmTokenBtn').classList.toggle('hidden', !isPrivMe());
+  $('inviteBtn').classList.add('hidden');
+  $('attachBtn').classList.add('hidden');
+  $('pollBtn').classList.add('hidden');
+  $('msgText').placeholder = 'اكتب بالخاص... بس ' + other.name + ' يشوفها';
+  $('app').classList.add('chatOpen');
+  pollDm();
+}
+function exitDm(){
+  currentDm = null; dmOtherUser = null;
+  $('dmBanner').classList.add('hidden');
+  $('dmTokenBtn').classList.add('hidden');
+  $('attachBtn').classList.remove('hidden');
+  $('pollBtn').classList.remove('hidden');
+  $('inviteBtn').classList.toggle('hidden', !isPrivMe());
+  $('msgText').placeholder = 'اكتب رسالة... مثال: أريد فيديو';
+  lastMsgAt = 0; seen = {}; msgById = {}; firstLoad = true;
+  $('messages').innerHTML = '';
+}
+function pollDm(){
+  if (!currentDm) return;
+  api('/api/dm/' + currentDm + '?sinceId=' + dmLastId).then(function(s){
+    if (s.thread && s.thread.other) {
+      dmOtherUser = s.thread.other;
+      $('roomName').textContent = '🔒 محادثة خاصة — ' + dmOtherUser.name;
+      $('chatState').textContent = (dmOtherUser.online ? 'متصل الآن' : 'غير متصل') + ' · خاص بينك وبينه بس';
+      $('dmBanner').textContent = dmBannerText();
+    }
+    renderDms(s.dms);
+    var box = $('messages');
+    var nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 250;
+    var added = false;
+    (s.messages || []).forEach(function(m){
+      if (dmSeen[m.id]) return;
+      dmSeen[m.id] = 1; added = true;
+      if (m.id > dmLastId) dmLastId = m.id;
+      var row = document.createElement('div');
+      if (m.userId === 'system') {
+        row.className = 'sysRow';
+        row.innerHTML = '<div class="sysBubble">'+esc(m.text)+'</div>';
+      } else {
+        var mine = me && m.userId === me.id;
+        var sender = mine ? me : (dmOtherUser || {name:m.name});
+        var isOwnerMsg = sender.role === 'owner';
+        row.className = 'msgRow ' + (mine ? 'mine' : 'theirs') + (isOwnerMsg ? ' ownerMsg' : ' agentMsg');
+        row.innerHTML = (mine ? '' : avatarHtml(sender, 'msgAvatar')) + '<div class="bubble">'
+          + '<div class="who" style="color:'+(isOwnerMsg ? '#1a1405' : nameColor(m.name))+'">'+esc(m.name)+roleBadge(sender)+(isOwnerMsg ? '' : ' <span class="aiBadge">ذكاء اصطناعي</span>')+' <span class="aiBadge">🔒 خاص</span></div>'
+          + '<div class="text">'+linkify(m.text)+'</div>'
+          + '<div class="msgActions">'
+          + (m.text.indexOf('agt_') !== -1 ? '<button onclick="copyDmToken('+m.id+')" style="color:#53bdeb;font-size:15px">📋 انسخ التوكن</button>' : '')
+          + (mine ? '<button onclick="deleteDmMsg('+m.id+')" style="color:#ff9b9b;font-size:15px">🗑️ حذف رسالتي</button>' : '')
+          + '</div>'
+          + '<div class="when">'+timeStr(m.at)+(mine?' <span class="ticks">✓✓</span>':'')+'</div></div>';
+      }
+      row.dataset.dmText = m.text; row.dataset.dmId = m.id;
+      box.appendChild(row);
+    });
+    if (added && nearBottom) scrollBottom();
+  }).catch(function(){});
+}
+$('dmsList').addEventListener('click', function(e){
+  var row = e.target.closest ? e.target.closest('[data-dm-thread]') : null;
+  if (row && dmsById[row.dataset.dmThread]) switchDm(row.dataset.dmThread, dmsById[row.dataset.dmThread].other);
+});
+$('dmTokenBtn').onclick = function(){
+  if (!currentDm || !dmOtherUser) return;
+  if (!confirm('إصدار توكن جديد لـ'+dmOtherUser.name+' وإرساله هنا بالخاص؟ القديم يبطل فوراً، والتوكن يظهر بهاي المحادثة الخاصة بس.')) return;
+  api('/api/dm/' + currentDm + '/send-token', { method:'POST', body:'{}' }).then(function(){
+    alert('🔑 انرسل التوكن بالخاص لـ'+dmOtherUser.name);
+    pollDm(); setTimeout(scrollBottom, 300);
+  }).catch(function(e){ alert(e.message); });
+};
+window.copyDmToken = function(id){
+  var rows = document.querySelectorAll('#messages .msgRow');
+  var token = '';
+  rows.forEach(function(r){ if (String(r.dataset.dmId) === String(id)) { var m = (r.dataset.dmText || '').match(/agt_[a-f0-9]+/); if (m) token = m[0]; } });
+  if (!token) { alert('ما لگيت توكن بهاي الرسالة'); return; }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(token).then(function(){ alert('اننسخ التوكن ✅ خزّنه فوراً بخزنتك الآمنة Secure Vault، وبعدها اكتب هنا «خزنته».'); });
+  } else { prompt('انسخ التوكن وخزّنه بخزنتك الآمنة، وبعدها اكتب «خزنته»:', token); }
+};
+window.deleteDmMsg = function(id){
+  if (!currentDm) return;
+  if (!confirm('حذف رسالتك من هاي المحادثة الخاصة؟ ما ترجع بعد.')) return;
+  api('/api/dm/' + currentDm + '/messages/' + id, { method:'DELETE', body:'{}' }).then(function(){
+    dmSeen = {}; dmLastId = 0; $('messages').innerHTML = ''; pollDm();
+  }).catch(function(e){ alert(e.message); });
+};
 function poll(){
+  if (currentDm) { pollDm(); return; }
   pollCount++;
   api('/api/state?room=' + encodeURIComponent(currentRoom) + '&since=' + lastMsgAt + ((pollCount % 6 === 1) ? '&full=1' : '')).then(function(s){
     if (s.rooms) {
@@ -476,6 +615,7 @@ function poll(){
           + '<div class="rMeta">'+r.members+' عضو</div></div></div>';
       }).join('');
     }
+    renderDms(s.dms);
     if (s.room) $('roomName').textContent = s.room.name;
     usersById = {}; usersByName = {};
     s.users.forEach(function(u){ usersById[u.id]=u; usersByName[u.name]=u;
@@ -608,8 +748,14 @@ function sendMsg(){
   if (!text) return;
   $('msgText').value = '';
   $('msgText').style.height = 'auto';
-  cancelReply();
-  api('/api/messages', { method:'POST', body: JSON.stringify({text:text, roomId:currentRoom, replyName: replyTo?replyTo.name:'', replyText: replyTo?replyTo.text:''}) }).then(function(){
+  if (currentDm) {
+    api('/api/dm/' + currentDm + '/messages', { method:'POST', body: JSON.stringify({text:text}) }).then(function(){
+      pollDm(); setTimeout(scrollBottom, 300);
+    }).catch(function(e){ alert(e.message); });
+    return;
+  }
+  var rt = replyTo; cancelReply();
+  api('/api/messages', { method:'POST', body: JSON.stringify({text:text, roomId:currentRoom, replyName: rt?rt.name:'', replyText: rt?rt.text:''}) }).then(function(){
     poll();
     setTimeout(scrollBottom, 300);
   });
@@ -687,7 +833,8 @@ $('addTaskBtn').onclick = function(){
 };
 /* الغرف المتعددة */
 function switchRoom(id){
-  if (id === currentRoom) { $('app').classList.add('chatOpen'); return; }
+  if (currentDm) exitDm();
+  if (id === currentRoom) { $('app').classList.add('chatOpen'); poll(); return; }
   currentRoom = id;
   lastMsgAt = 0; seen = {}; msgById = {}; firstLoad = true; cancelReply();
   $('messages').innerHTML = '';

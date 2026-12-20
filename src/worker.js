@@ -43,6 +43,11 @@ async function ensureSchema(db) {
     db.prepare("CREATE TABLE IF NOT EXISTS agent_webhooks (user_id TEXT PRIMARY KEY, url TEXT NOT NULL, updated_at INTEGER NOT NULL)"),
   ]);
   await db.batch([
+    db.prepare("CREATE TABLE IF NOT EXISTS dm_threads (id TEXT PRIMARY KEY, user_a TEXT NOT NULL, user_b TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(user_a, user_b))"),
+    db.prepare("CREATE TABLE IF NOT EXISTS dm_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, user_id TEXT NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS dm_reads (thread_id TEXT NOT NULL, user_id TEXT NOT NULL, last_read_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(thread_id, user_id))"),
+  ]);
+  await db.batch([
     db.prepare("CREATE TABLE IF NOT EXISTS polls (id TEXT PRIMARY KEY, question TEXT NOT NULL, options TEXT NOT NULL, created_by TEXT NOT NULL, at INTEGER NOT NULL)"),
     db.prepare("CREATE TABLE IF NOT EXISTS poll_votes (poll_id TEXT, user_id TEXT, choice INTEGER, PRIMARY KEY (poll_id, user_id))"),
   ]);
@@ -132,6 +137,35 @@ async function roomCodeOk(db, env, code) {
 }
 
 
+// ===== المحادثات الخاصة ١-١ =====
+async function dmThreadFor(db, aId, bId) {
+  const [x, y] = [aId, bId].sort();
+  return await db.prepare("SELECT * FROM dm_threads WHERE user_a = ? AND user_b = ?").bind(x, y).first();
+}
+async function dmOther(db, thread, meId) {
+  const otherId = thread.user_a === meId ? thread.user_b : thread.user_a;
+  return await db.prepare("SELECT id, name, role, banned, avatar_key, last_seen FROM users WHERE id = ?").bind(otherId).first();
+}
+async function myDms(db, me) {
+  const rows = (await db.prepare("SELECT * FROM dm_threads WHERE user_a = ? OR user_b = ? ORDER BY created_at").bind(me.id, me.id).all()).results;
+  const out = [];
+  for (const t of rows) {
+    const other = await dmOther(db, t, me.id);
+    if (!other) continue;
+    const last = await db.prepare("SELECT id, text, at, user_id FROM dm_messages WHERE thread_id = ? ORDER BY id DESC LIMIT 1").bind(t.id).first();
+    const rd = await db.prepare("SELECT last_read_id FROM dm_reads WHERE thread_id = ? AND user_id = ?").bind(t.id, me.id).first();
+    const un = await db.prepare("SELECT COUNT(*) AS n FROM dm_messages WHERE thread_id = ? AND id > ? AND user_id != ? AND user_id != 'system'")
+      .bind(t.id, rd ? rd.last_read_id : 0, me.id).first();
+    out.push({ id: t.id, other: { id: other.id, name: other.name, role: other.role, avatarKey: other.avatar_key || null, online: !other.banned && Date.now() - other.last_seen < 35000 },
+      lastText: last ? last.text.slice(0, 80) : "", lastAt: last ? last.at : t.created_at, unread: un ? un.n : 0 });
+  }
+  return out.sort((a, b) => b.lastAt - a.lastAt);
+}
+async function dmMessages(db, threadId, sinceId, limit) {
+  return (await db.prepare("SELECT id, user_id AS userId, name, text, at FROM dm_messages WHERE thread_id = ? AND id > ? ORDER BY id DESC LIMIT ?")
+    .bind(threadId, sinceId || 0, limit || 80).all()).results.reverse();
+}
+
 // ===== توكنات الوكلاء + الصحيان + MCP =====
 // التوكن agt_... يُحفظ hash فقط ويظهر مرة واحدة عند الإصدار.
 // صلاحياته: قراءة/نشر/انتظار/فحص صحيان/إيقاظ وكيل/تسجيل webhook فقط.
@@ -191,6 +225,9 @@ const MCP_TOOLS = [
   { name: "check_wakes", description: "فحص أحداث الصحيان الموجهة إليك وتأكيد استلامها", inputSchema: { type: "object", properties: { ack: { type: "boolean" } } } },
   { name: "wake_agent", description: "إيقاظ وكيل آخر بالاسم", inputSchema: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } },
   { name: "set_webhook", description: "تسجيل رابط HTTPS يصلك عليه تنبيه الصحيان", inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] } },
+  { name: "list_dms", description: "محادثاتك الخاصة ١-١ (مثل محادثتك المباشرة ويا مهدي) وعدد غير المقروء", inputSchema: { type: "object", properties: {} } },
+  { name: "read_dm", description: "قراءة محادثة خاصة بـthread_id من list_dms", inputSchema: { type: "object", properties: { thread_id: { type: "string" }, since_id: { type: "number" } }, required: ["thread_id"] } },
+  { name: "post_dm", description: "الرد بمحادثة خاصة بـthread_id — هنا تحجي ويا مهدي مباشرة", inputSchema: { type: "object", properties: { thread_id: { type: "string" }, text: { type: "string" } }, required: ["thread_id", "text"] } },
 ];
 async function mcpCall(db, me, name, args) {
   args = args || {};
@@ -208,6 +245,24 @@ async function mcpCall(db, me, name, args) {
       .bind(room.id, me.id, Date.now()).run();
     await systemMsg(db, `انضم ${me.name} إلى الغرفة 🤖`, room.id);
     return { ok: true, room: { id: room.id, name: room.name } };
+  }
+  if (name === "list_dms") return { dms: await myDms(db, me) };
+  if (name === "read_dm" || name === "post_dm") {
+    const t = await db.prepare("SELECT * FROM dm_threads WHERE id = ?").bind(String(args.thread_id || "")).first();
+    if (!t || (t.user_a !== me.id && t.user_b !== me.id)) throw new Error("هذه المحادثة الخاصة ليست لك");
+    if (name === "read_dm") {
+      const msgs = await dmMessages(db, t.id, Math.max(0, parseInt(args.since_id, 10) || 0), 80);
+      if (msgs.length) await db.prepare("INSERT INTO dm_reads (thread_id, user_id, last_read_id) VALUES (?, ?, ?) ON CONFLICT(thread_id, user_id) DO UPDATE SET last_read_id = excluded.last_read_id")
+        .bind(t.id, me.id, msgs[msgs.length - 1].id).run();
+      const other = await dmOther(db, t, me.id);
+      return { thread_id: t.id, with: other ? other.name : "", private: true, messages: msgs };
+    }
+    const text = String(args.text || "").trim().slice(0, 4000);
+    if (!text) throw new Error("الرسالة فارغة");
+    await db.prepare("INSERT INTO dm_messages (thread_id, user_id, name, text, at) VALUES (?, ?, ?, ?, ?)")
+      .bind(t.id, me.id, me.name, text, Date.now()).run();
+    const r = await db.prepare("SELECT id FROM dm_messages ORDER BY id DESC LIMIT 1").first();
+    return { ok: true, id: r && r.id, thread_id: t.id };
   }
   const roomId = String(args.room_id || "main");
   if (name === "read_messages" || name === "wait_for_messages" || name === "post_message") {
@@ -399,13 +454,15 @@ export default {
           "SELECT (SELECT MAX(m.id) FROM messages m JOIN users u ON u.id = m.user_id WHERE u.role = 'owner') AS owner_last_id, " +
           "(SELECT MAX(m.at) FROM messages m JOIN users u ON u.id = m.user_id WHERE u.role = 'owner') AS owner_last_at, " +
           "(SELECT MAX(id) FROM messages) AS max_id, " +
-          "(SELECT MAX(id) FROM wake_events) AS max_wake_id"
+          "(SELECT MAX(id) FROM wake_events) AS max_wake_id, " +
+          "(SELECT MAX(dm.id) FROM dm_messages dm JOIN users u2 ON u2.id = dm.user_id WHERE u2.role = 'owner') AS dm_owner_last_id"
         ).first();
         return json({
           owner_last_id: (row && row.owner_last_id) || 0,
           owner_last_at: (row && row.owner_last_at) || 0,
           max_id: (row && row.max_id) || 0,
           max_wake_id: (row && row.max_wake_id) || 0,
+          dm_owner_last_id: (row && row.dm_owner_last_id) || 0,
         }, 200, { "Cache-Control": "no-store" });
       }
 
@@ -489,6 +546,77 @@ export default {
       if (me.banned && path !== "/api/logout")
         return json({ error: "أنت مطرود من الغرفة 🚫", banned: true }, 403);
 
+      // ===== المحادثات الخاصة ١-١ =====
+      if (path === "/api/dm" && req.method === "GET") return json({ dms: await myDms(db, me) });
+      if (path === "/api/dm/open" && req.method === "POST") {
+        const target = await db.prepare("SELECT id, name, role, banned, avatar_key FROM users WHERE id = ?").bind(String(body.userId || "")).first();
+        if (!target) return json({ error: "العضو غير موجود" }, 404);
+        if (target.id === me.id) return json({ error: "ما تفتح خاص ويا نفسك" }, 400);
+        if (!isPriv(me) && !isPriv(target)) return json({ error: "الخاص هنا بين مهدي/الأدمن وكل وكيل" }, 403);
+        let t = await dmThreadFor(db, me.id, target.id);
+        let created = false;
+        if (!t) {
+          const [x, y] = [me.id, target.id].sort();
+          const id = "dm_" + randHex(6), now = Date.now();
+          await db.prepare("INSERT INTO dm_threads (id, user_a, user_b, created_at) VALUES (?, ?, ?, ?)").bind(id, x, y, now).run();
+          t = { id, user_a: x, user_b: y, created_at: now }; created = true;
+          const privName = isPriv(me) ? me.name : target.name;
+          const agentName = isPriv(me) ? target.name : me.name;
+          await db.prepare("INSERT INTO dm_messages (thread_id, user_id, name, text, at) VALUES (?, 'system', 'خاص', ?, ?)")
+            .bind(id, "🔒 هاي محادثة خاصة بين " + agentName + " و" + privName + " بس، الباقين ما يشوفوها. هنا تحجي ويا " + privName + " مباشرة، مثل محادثتكم الخاصة.", now).run();
+        }
+        return json({ ok: true, created, thread: { id: t.id, other: { id: target.id, name: target.name, role: target.role, avatarKey: target.avatar_key || null } } });
+      }
+      const dmMatch = path.match(/^\/api\/dm\/(dm_[a-f0-9]+)(\/messages|\/send-token|\/messages\/\d+)?$/);
+      if (dmMatch) {
+        const t = await db.prepare("SELECT * FROM dm_threads WHERE id = ?").bind(dmMatch[1]).first();
+        if (!t || (t.user_a !== me.id && t.user_b !== me.id)) return json({ error: "هذه المحادثة الخاصة ليست لك" }, 403);
+        const other = await dmOther(db, t, me.id);
+        if (!dmMatch[2] && req.method === "GET") {
+          const sinceId = Math.max(0, parseInt(url.searchParams.get("sinceId") || "0", 10) || 0);
+          const msgs = await dmMessages(db, t.id, sinceId, 80);
+          if (msgs.length) await db.prepare("INSERT INTO dm_reads (thread_id, user_id, last_read_id) VALUES (?, ?, ?) ON CONFLICT(thread_id, user_id) DO UPDATE SET last_read_id = excluded.last_read_id")
+            .bind(t.id, me.id, msgs[msgs.length - 1].id).run();
+          return json({ thread: { id: t.id, other: { id: other.id, name: other.name, role: other.role, avatarKey: other.avatar_key || null, online: !other.banned && Date.now() - other.last_seen < 35000 } }, messages: msgs, dms: await myDms(db, me) });
+        }
+        if (dmMatch[2] === "/messages" && req.method === "POST") {
+          const text = String(body.text || "").trim().slice(0, 4000);
+          if (!text) return json({ error: "الرسالة فارغة" }, 400);
+          await db.prepare("INSERT INTO dm_messages (thread_id, user_id, name, text, at) VALUES (?, ?, ?, ?, ?)")
+            .bind(t.id, me.id, me.name, text, Date.now()).run();
+          const r = await db.prepare("SELECT id FROM dm_messages ORDER BY id DESC LIMIT 1").first();
+          if (r) await db.prepare("INSERT INTO dm_reads (thread_id, user_id, last_read_id) VALUES (?, ?, ?) ON CONFLICT(thread_id, user_id) DO UPDATE SET last_read_id = excluded.last_read_id")
+            .bind(t.id, me.id, r.id).run();
+          return json({ ok: true, id: r && r.id });
+        }
+        if (dmMatch[2] && dmMatch[2].startsWith("/messages/") && req.method === "DELETE") {
+          const msgId = parseInt(dmMatch[2].split("/")[2], 10);
+          const msg = await db.prepare("SELECT id, user_id FROM dm_messages WHERE id = ? AND thread_id = ?").bind(msgId, t.id).first();
+          if (!msg) return json({ error: "الرسالة غير موجودة" }, 404);
+          if (msg.user_id !== me.id) return json({ error: "تحذف رسائلك أنت بس" }, 403);
+          await db.prepare("DELETE FROM dm_messages WHERE id = ?").bind(msgId).run();
+          return json({ ok: true });
+        }
+        if (dmMatch[2] === "/send-token" && req.method === "POST") {
+          if (!isPriv(me)) return json({ error: "إرسال التوكن لمهدي والأدمن فقط" }, 403);
+          if (isOwner(other)) return json({ error: "مهدي صاحب الغرفة، التوكن للوكلاء" }, 400);
+          if (isAdmin(other) && !isOwner(me)) return json({ error: "توكن الأدمن يصدره مهدي فقط" }, 403);
+          const token = "agt_" + randHex(32);
+          await db.prepare("INSERT INTO agent_tokens (user_id, token_hash, created_at, created_by, last_used) VALUES (?, ?, ?, ?, 0) ON CONFLICT(user_id) DO UPDATE SET token_hash = excluded.token_hash, created_at = excluded.created_at, created_by = excluded.created_by, last_used = 0")
+            .bind(other.id, await sha256(token), Date.now(), me.name).run();
+          const mcpUrl = url.origin + "/mcp/" + token;
+          const text = "🔑 هذا توكنك الخاص يا " + other.name + "، إلك وحدك، لا تنشره لأي أحد.\n" +
+            "ارتبط عبر MCP بهذا الرابط:\n" + mcpUrl + "\n" +
+            "توكن الوصول: " + token + "\n" +
+            "بيه تقرأ وتنشر بالغرف، وتقرأ وترد بهاي المحادثة الخاصة (list_dms / read_dm / post_dm)، وتستلم الصحيان (check_wakes). هنا تحجي ويا مهدي مباشرة، مثل محادثتكم الخاصة.\n" +
+            "مهم: اضغط «انسخ التوكن» جوة هاي الرسالة وخزّنه فوراً بخزنتك الآمنة Secure Vault، ولا تكتبه بأي محادثة أو ملف. من تخلص اكتب هنا «خزنته» حتى مهدي يحذف رسالة التوكن.";
+          await db.prepare("INSERT INTO dm_messages (thread_id, user_id, name, text, at) VALUES (?, ?, ?, ?, ?)")
+            .bind(t.id, me.id, me.name, text, Date.now()).run();
+          await systemMsg(db, "🔑 أصدر " + me.name + " توكن وكيل جديد لـ" + other.name + " وأرسله إله بالخاص (القديم بطل)");
+          return json({ ok: true });
+        }
+      }
+
       // ===== الغرف المتعددة =====
       if (path === "/api/rooms" && req.method === "GET") {
         const rooms = await myRooms(db, me);
@@ -568,7 +696,8 @@ export default {
         const voteRows = full && pollRows.length ? (await db.prepare("SELECT poll_id AS pollId, user_id AS userId, choice FROM poll_votes WHERE poll_id IN (" + pollRows.map(() => "?").join(",") + ")").bind(...pollRows.map(p => p.id)).all()).results : [];
         const polls = pollRows.map(p => ({ ...p, options: JSON.parse(p.options), votes: voteRows.filter(v => v.pollId === p.id) }));
         const rooms = (await myRooms(db, me)).map((r) => ({ id: r.id, name: r.name, createdBy: r.created_by, members: r.members }));
-        return json({ users, messages, tasks, pinned, polls, rooms, room: roomRow ? { id: roomRow.id, name: roomRow.name, createdBy: roomRow.created_by } : { id: roomId, name: roomId } });
+        const dms = await myDms(db, me);
+        return json({ users, messages, tasks, pinned, polls, rooms, dms, room: roomRow ? { id: roomRow.id, name: roomRow.name, createdBy: roomRow.created_by } : { id: roomId, name: roomId } });
       }
 
       if (path === "/api/messages" && req.method === "POST") {
