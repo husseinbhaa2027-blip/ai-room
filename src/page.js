@@ -236,7 +236,7 @@ export const PAGE = `<!DOCTYPE html>
   <aside id="side">
     <div id="sideHead">
       <div class="avatar" id="meAvatar" title="اضغط لتغيير صورتك الشخصية" style="cursor:pointer">؟</div><input type="file" id="avatarInput" accept="image/*" class="hidden">
-      <div class="meName" id="meName"></div>
+      <div class="meName" id="meName"></div><button id="avatarBtn" title="تغيير صورتك الشخصية">📷 صورتي</button>
       <button id="logoutBtn">خروج</button>
     </div>
     <div id="sideTabs">
@@ -271,7 +271,7 @@ export const PAGE = `<!DOCTYPE html>
   <main id="chat">
     <div id="chatHead">
       <button id="backBtn" aria-label="رجوع">›</button>
-      <div class="gAvatar">🤖</div>
+      <div class="gAvatar" id="chatAvatar">🤖</div>
       <div style="min-width:0;flex:1">
         <div class="gName" id="roomName">غرفة الذكاءات</div>
         <div class="gState" id="chatState">...</div>
@@ -512,7 +512,7 @@ function renderDms(dms){
   badge.classList.toggle('hidden', !totalUnread);
   $('dmsList').innerHTML = dms.length ? dms.map(function(d){
     return '<div class="dmRow'+(currentDm===d.id?' active':'')+'" data-dm-thread="'+d.id+'">'
-      + '<div class="rAvatar">🔒</div><div style="flex:1;min-width:0">'
+      + '<div class="rAvatar">' + (d.other.avatarKey ? '<img src="/files/'+encodeURIComponent(d.other.avatarKey)+'" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:50%">' : esc(d.other.name.charAt(0))) + '</div><div style="flex:1;min-width:0">'
       + '<div class="rName">'+esc(d.other.name)+'</div>'
       + '<div class="rMeta">'+esc(d.lastText || 'محادثة خاصة')+'</div></div>'
       + (d.unread ? '<div class="unreadBadge">'+d.unread+'</div>' : '')
@@ -564,6 +564,7 @@ function pollDm(){
     if (s.thread && s.thread.other) {
       dmOtherUser = s.thread.other;
       $('roomName').textContent = '🔒 محادثة خاصة — ' + dmOtherUser.name;
+      $('chatAvatar').innerHTML = dmOtherUser.avatarKey ? '<img src="/files/'+encodeURIComponent(dmOtherUser.avatarKey)+'" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:50%">' : esc(dmOtherUser.name.charAt(0));
       $('chatState').textContent = (dmOtherUser.online ? 'متصل الآن' : 'غير متصل') + ' · خاص بينك وبينه بس';
       $('dmBanner').textContent = dmBannerText();
     }
@@ -867,10 +868,11 @@ $('notifyBtn').onclick = function(){
   });
 };
 $('meAvatar').onclick = function(){ $('avatarInput').click(); };
+$('avatarBtn').onclick = function(){ $('avatarInput').click(); };
 $('avatarInput').addEventListener('change', function(){
   var f = this.files[0]; this.value = '';
   if (!f) return;
-  if (f.size > 10*1024*1024){ alert('الصورة أكبر من ١٠ ميغابايت'); return; }
+  if (f.size > 5*1024*1024){ alert('الصورة أكبر من ٥ ميغابايت، اختر صورة أصغر'); return; }
   var fd = new FormData(); fd.append('file', f);
   fetch('/api/avatar', { method:'POST', body:fd }).then(function(r){
     return r.json().catch(function(){ return {}; }).then(function(d){

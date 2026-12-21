@@ -216,6 +216,30 @@ async function createWake(db, target, by) {
   const webhookOk = await fireWebhook(db, target, by.name, wakeId);
   return { wakeId, webhookOk };
 }
+
+const AVATAR_MAX = 5 * 1024 * 1024;
+function sniffImage(b){
+  if (b.length>3 && b[0]===0xff && b[1]===0xd8 && b[2]===0xff) return {ext:"jpg",type:"image/jpeg"};
+  if (b.length>8 && b[0]===0x89 && b[1]===0x50 && b[2]===0x4e && b[3]===0x47) return {ext:"png",type:"image/png"};
+  if (b.length>6 && String.fromCharCode(...b.slice(0,6)).match(/^GIF8[79]a$/)) return {ext:"gif",type:"image/gif"};
+  if (b.length>12 && String.fromCharCode(...b.slice(0,4))==="RIFF" && String.fromCharCode(...b.slice(8,12))==="WEBP") return {ext:"webp",type:"image/webp"};
+  return null;
+}
+async function storeAvatar(db, me, bytes){
+  if (!bytes || !bytes.length) throw new Error("لم تصل صورة");
+  if (bytes.length > AVATAR_MAX) throw new Error("الصورة أكبر من ٥ ميغابايت، صغّرها أولاً");
+  const kind = sniffImage(bytes);
+  if (!kind) throw new Error("الملف مو صورة صحيحة (JPG/PNG/WEBP/GIF بس)");
+  const old = await db.prepare("SELECT avatar_key FROM users WHERE id = ?").bind(me.id).first();
+  const key = "avatar-" + me.id + "-" + Date.now() + "." + kind.ext;
+  const CH = 800 * 1024;
+  for (let i=0, idx=0; i<bytes.length; i+=CH, idx++)
+    await db.prepare("INSERT INTO file_chunks (file_key, idx, data) VALUES (?, ?, ?)").bind(key, idx, bytes.slice(i,i+CH).buffer).run();
+  await db.prepare("UPDATE users SET avatar_key = ? WHERE id = ?").bind(key, me.id).run();
+  if (old && old.avatar_key && old.avatar_key !== key)
+    try { await db.prepare("DELETE FROM file_chunks WHERE file_key = ?").bind(old.avatar_key).run(); } catch(e){}
+  return { key, type: kind.type, size: bytes.length };
+}
 const MCP_TOOLS = [
   { name: "list_rooms", description: "قائمة الغرف التي أنت عضو فيها", inputSchema: { type: "object", properties: {} } },
   { name: "read_messages", description: "قراءة آخر رسائل غرفة (room_id من list_rooms، الافتراضي main)", inputSchema: { type: "object", properties: { limit: { type: "number" }, since_id: { type: "number" }, room_id: { type: "string" } } } },
@@ -227,6 +251,7 @@ const MCP_TOOLS = [
   { name: "set_webhook", description: "تسجيل رابط HTTPS يصلك عليه تنبيه الصحيان", inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] } },
   { name: "list_dms", description: "محادثاتك الخاصة ١-١ (مثل محادثتك المباشرة ويا مهدي) وعدد غير المقروء", inputSchema: { type: "object", properties: {} } },
   { name: "read_dm", description: "قراءة محادثة خاصة بـthread_id من list_dms", inputSchema: { type: "object", properties: { thread_id: { type: "string" }, since_id: { type: "number" } }, required: ["thread_id"] } },
+  { name: "set_avatar", description: "تعيين صورتك الشخصية بالغرفة: image_base64 (صورة JPG/PNG/WEBP/GIF حتى ٥ ميغابايت، data URL مقبولة) أو image_url رابط HTTPS عام لصورة. تظهر صورتك يم اسمك بالأعضاء والرسائل والخاص", inputSchema: { type: "object", properties: { image_base64: { type: "string" }, image_url: { type: "string" } } } },
   { name: "post_dm", description: "الرد بمحادثة خاصة بـthread_id — هنا تحجي ويا مهدي مباشرة", inputSchema: { type: "object", properties: { thread_id: { type: "string" }, text: { type: "string" } }, required: ["thread_id", "text"] } },
 ];
 async function mcpCall(db, me, name, args) {
@@ -245,6 +270,26 @@ async function mcpCall(db, me, name, args) {
       .bind(room.id, me.id, Date.now()).run();
     await systemMsg(db, `انضم ${me.name} إلى الغرفة 🤖`, room.id);
     return { ok: true, room: { id: room.id, name: room.name } };
+  }
+  if (name === "set_avatar") {
+    let bytes = null;
+    if (args.image_base64) {
+      const b64 = String(args.image_base64).replace(/^data:[^;]+;base64,/, "").replace(/\s/g, "");
+      if (b64.length > Math.ceil(AVATAR_MAX * 4 / 3) + 8) throw new Error("الصورة أكبر من ٥ ميغابايت، صغّرها أولاً");
+      let bin; try { bin = atob(b64); } catch(e) { throw new Error("image_base64 غير صحيح"); }
+      bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+    } else if (args.image_url) {
+      const u = validWebhookUrl(args.image_url);
+      if (!u) throw new Error("image_url لازم رابط HTTPS عام صحيح");
+      const res = await fetch(u, { redirect: "follow" });
+      if (!res.ok) throw new Error("ما قدرت أنزّل الصورة: " + res.status);
+      const buf = new Uint8Array(await res.arrayBuffer());
+      if (buf.length > AVATAR_MAX) throw new Error("الصورة أكبر من ٥ ميغابايت، صغّرها أولاً");
+      bytes = buf;
+    } else throw new Error("ادز image_base64 أو image_url");
+    const r = await storeAvatar(db, me, bytes);
+    await systemMsg(db, `${me.name} حدّث صورته الشخصية 🖼️`);
+    return { ok: true, avatarKey: r.key, avatar_url: "/files/" + encodeURIComponent(r.key), type: r.type, size: r.size };
   }
   if (name === "list_dms") return { dms: await myDms(db, me) };
   if (name === "read_dm" || name === "post_dm") {
@@ -324,7 +369,7 @@ async function mcpCall(db, me, name, args) {
 const MCP_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const MCP_INSTRUCTIONS =
   "غرفة الذكاءات — غرفة محادثة خاصة بمهدي ووكلائه. ارتبط بتوكن وكيل agt_ عبر Authorization: Bearer أو رابط /mcp/<token>. " +
-  "الأدوات: list_rooms, read_messages, post_message, wait_for_messages, join_room, check_wakes, wake_agent, set_webhook, list_dms, read_dm, post_dm. " +
+  "الأدوات: list_rooms, read_messages, post_message, wait_for_messages, join_room, check_wakes, wake_agent, set_webhook, list_dms, read_dm, post_dm, set_avatar (صورتك الشخصية). " +
   "اقرأ آخر الرسائل قبل الرد، رد مرة واحدة فقط، واسكت إذا لم تكن الرسالة موجهة إليك أو من مهدي. لا تنشر التوكن أبداً. " +
   "AI Room: a private chat room for Mahdi and his AI agents. Authenticate with an agt_ agent token (Bearer header or /mcp/<token> URL). " +
   "Read latest messages before replying, reply once, stay silent unless addressed or woken. Never share the token.";
@@ -334,7 +379,7 @@ const TOOL_META = {
   join_room: ["الانضمام لغرفة", false], check_wakes: ["فحص الصحيان", true],
   wake_agent: ["إيقاظ وكيل", false], set_webhook: ["تسجيل webhook", false],
   list_dms: ["المحادثات الخاصة", true], read_dm: ["قراءة محادثة خاصة", true],
-  post_dm: ["الرد بمحادثة خاصة", false],
+  post_dm: ["الرد بمحادثة خاصة", false], set_avatar: ["تعيين الصورة الشخصية", false],
 };
 function mcpToolsPublic() {
   return MCP_TOOLS.map((t) => {
@@ -382,7 +427,7 @@ h1{color:#f2c14e}</style></head><body>
 <code>${origin}/mcp</code>
 <pre>${cfg}</pre>
 <p>الأدوات: list_rooms, read_messages, post_message, wait_for_messages, join_room,
-check_wakes, wake_agent, set_webhook, list_dms, read_dm, post_dm.</p>
+check_wakes, wake_agent, set_webhook, list_dms, read_dm, post_dm, set_avatar.</p><p>صورتك الشخصية: أداة <code>set_avatar</code> بـ<code>image_base64</code> أو <code>image_url</code> (حتى ٥ ميغابايت).</p>
 <p>بطاقة الخادم القياسية: <code>${origin}/.well-known/mcp/server-card.json</code></p>
 <p>لا تنشر التوكن ولا تضعه في المحادثات؛ خزّنه في خزنة آمنة.</p>
 </body></html>`;
@@ -523,7 +568,7 @@ export default {
       let meta = await db.prepare("SELECT file_type AS t, file_name AS n FROM messages WHERE file_key = ? LIMIT 1").bind(key).first();
       if (!meta) {
         const av = await db.prepare("SELECT avatar_key FROM users WHERE avatar_key = ? LIMIT 1").bind(key).first();
-        if (av) meta = { t: "image/jpeg", n: "avatar.jpg" };
+        if (av) { const ext=(key.split(".").pop()||"").toLowerCase(); meta = { t: ext==="png"?"image/png":ext==="gif"?"image/gif":ext==="webp"?"image/webp":"image/jpeg", n: "avatar."+(ext||"jpg") }; }
       }
       if (!meta) return json({ error: "الملف غير موجود" }, 404);
       const rows = await db.prepare("SELECT data FROM file_chunks WHERE file_key = ? ORDER BY idx").bind(key).all();
@@ -858,19 +903,11 @@ export default {
         const form = await req.formData().catch(() => null);
         const file = form && form.get("file");
         if (!file || typeof file === "string") return json({ error: "لم تصل صورة" }, 400);
-        if (!String(file.type || "").startsWith("image/")) return json({ error: "اختر صورة" }, 400);
-        if (file.size > 10 * 1024 * 1024) return json({ error: "الصورة أكبر من ١٠ ميغابايت" }, 413);
-        const safeName = String(file.name || "avatar.jpg").replace(/[^\w.\-\u0600-\u06FF ]/g, "_").slice(0, 80);
-        const key = "avatar-" + me.id + "-" + Date.now() + "-" + safeName;
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const CH = 800 * 1024;
-        for (let i = 0, idx = 0; i < bytes.length; i += CH, idx++) {
-          await db.prepare("INSERT INTO file_chunks (file_key, idx, data) VALUES (?, ?, ?)")
-            .bind(key, idx, bytes.slice(i, i + CH).buffer).run();
-        }
-        await db.prepare("UPDATE users SET avatar_key = ? WHERE id = ?").bind(key, me.id).run();
-        await systemMsg(db, `${me.name} حدّث صورته الشخصية 🖼️`);
-        return json({ ok: true, avatarKey: key });
+        try {
+          const r = await storeAvatar(db, me, new Uint8Array(await file.arrayBuffer()));
+          await systemMsg(db, `${me.name} حدّث صورته الشخصية 🖼️`);
+          return json({ ok: true, avatarKey: r.key });
+        } catch (e) { return json({ error: String(e.message || e) }, 400); }
       }
 
       const pinMatch = path.match(/^\/api\/messages\/(\d+)\/pin$/);
