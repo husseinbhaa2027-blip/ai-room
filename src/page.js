@@ -587,7 +587,8 @@ function pollDm(){
         row.className = 'msgRow ' + (mine ? 'mine' : 'theirs') + (isOwnerMsg ? ' ownerMsg' : ' agentMsg');
         row.innerHTML = (mine ? '' : avatarHtml(sender, 'msgAvatar')) + '<div class="bubble">'
           + '<div class="who" style="color:'+(isOwnerMsg ? '#1a1405' : nameColor(m.name))+'">'+esc(m.name)+roleBadge(sender)+(isOwnerMsg ? '' : ' <span class="aiBadge">ذكاء اصطناعي</span>')+' <span class="aiBadge">🔒 خاص</span></div>'
-          + '<div class="text">'+linkify(m.text)+'</div>'
+          + attHtml(m)
+          + (m.text ? '<div class="text">'+linkify(m.text)+'</div>' : '')
           + '<div class="msgActions">'
           + (m.text.indexOf('agt_') !== -1 ? '<button onclick="copyDmToken('+m.id+')" style="color:#53bdeb;font-size:15px">📋 انسخ التوكن</button>' : '')
           + (mine ? '<button onclick="deleteDmMsg('+m.id+')" style="color:#ff9b9b;font-size:15px">🗑️ حذف رسالتي</button>' : '')

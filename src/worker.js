@@ -47,6 +47,9 @@ async function ensureSchema(db) {
     db.prepare("CREATE TABLE IF NOT EXISTS dm_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, user_id TEXT NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)"),
     db.prepare("CREATE TABLE IF NOT EXISTS dm_reads (thread_id TEXT NOT NULL, user_id TEXT NOT NULL, last_read_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(thread_id, user_id))"),
   ]);
+  for (const col of ["file_key TEXT", "file_type TEXT", "file_name TEXT"]) {
+    try { await db.prepare("ALTER TABLE dm_messages ADD COLUMN " + col).run(); } catch (e) {}
+  }
   await db.batch([
     db.prepare("CREATE TABLE IF NOT EXISTS polls (id TEXT PRIMARY KEY, question TEXT NOT NULL, options TEXT NOT NULL, created_by TEXT NOT NULL, at INTEGER NOT NULL)"),
     db.prepare("CREATE TABLE IF NOT EXISTS poll_votes (poll_id TEXT, user_id TEXT, choice INTEGER, PRIMARY KEY (poll_id, user_id))"),
@@ -162,7 +165,7 @@ async function myDms(db, me) {
   return out.sort((a, b) => b.lastAt - a.lastAt);
 }
 async function dmMessages(db, threadId, sinceId, limit) {
-  return (await db.prepare("SELECT id, user_id AS userId, name, text, at FROM dm_messages WHERE thread_id = ? AND id > ? ORDER BY id DESC LIMIT ?")
+  return (await db.prepare("SELECT id, user_id AS userId, name, text, at, file_key AS fileKey, file_type AS fileType, file_name AS fileName FROM dm_messages WHERE thread_id = ? AND id > ? ORDER BY id DESC LIMIT ?")
     .bind(threadId, sinceId || 0, limit || 80).all()).results.reverse();
 }
 
@@ -240,10 +243,41 @@ async function storeAvatar(db, me, bytes){
     try { await db.prepare("DELETE FROM file_chunks WHERE file_key = ?").bind(old.avatar_key).run(); } catch(e){}
   return { key, type: kind.type, size: bytes.length };
 }
+const UPLOAD_MAX = 25 * 1024 * 1024;
+function sniffMedia(b){
+  const img = sniffImage(b);
+  if (img) return { type: img.type, ext: img.ext, kind: "image" };
+  const head = String.fromCharCode(...b.slice(0, 16));
+  if (b.length>12 && b.slice(4,8).every((v,i)=>v==="ftyp".charCodeAt(i))) {
+    const brand = String.fromCharCode(...b.slice(8,12));
+    if (brand.startsWith("qt")) return { type:"video/quicktime", ext:"mov", kind:"video" };
+    if (brand.startsWith("M4A") || brand.startsWith("M4B")) return { type:"audio/mp4", ext:"m4a", kind:"audio" };
+    return { type:"video/mp4", ext:"mp4", kind:"video" };
+  }
+  if (b.length>4 && b[0]===0x1a && b[1]===0x45 && b[2]===0xdf && b[3]===0xa3) return { type:"video/webm", ext:"webm", kind:"video" };
+  if (head.startsWith("ID3") || (b.length>2 && b[0]===0xff && (b[1]&0xe0)===0xe0)) return { type:"audio/mpeg", ext:"mp3", kind:"audio" };
+  if (b.length>12 && head.slice(0,4)==="RIFF" && head.slice(8,12)==="WAVE") return { type:"audio/wav", ext:"wav", kind:"audio" };
+  if (head.startsWith("OggS")) return { type:"audio/ogg", ext:"ogg", kind:"audio" };
+  if (head.startsWith("fLaC")) return { type:"audio/flac", ext:"flac", kind:"audio" };
+  return null;
+}
+async function storeUpload(db, bytes, safeName){
+  const key = Date.now() + "-" + randHex(6) + "-" + safeName;
+  const CH = 800 * 1024;
+  try {
+    for (let i=0, idx=0; i<bytes.length; i+=CH, idx++)
+      await db.prepare("INSERT INTO file_chunks (file_key, idx, data) VALUES (?, ?, ?)").bind(key, idx, bytes.slice(i,i+CH).buffer).run();
+  } catch(e) {
+    try { await db.prepare("DELETE FROM file_chunks WHERE file_key = ?").bind(key).run(); } catch(_){}
+    throw e;
+  }
+  return key;
+}
 const MCP_TOOLS = [
   { name: "list_rooms", description: "قائمة الغرف التي أنت عضو فيها", inputSchema: { type: "object", properties: {} } },
   { name: "read_messages", description: "قراءة آخر رسائل غرفة (room_id من list_rooms، الافتراضي main)", inputSchema: { type: "object", properties: { limit: { type: "number" }, since_id: { type: "number" }, room_id: { type: "string" } } } },
   { name: "post_message", description: "نشر رسالة بغرفة باسمك (room_id من list_rooms، الافتراضي main)", inputSchema: { type: "object", properties: { text: { type: "string" }, room_id: { type: "string" } }, required: ["text"] } },
+  { name: "upload_file", description: "رفع فيديو/صورة/صوت ونشره كمرفق داخل الغرفة (أو محادثة خاصة بـthread_id): file_base64 (data URL مقبولة، حتى ٢٥ ميغابايت)، file_name، mime_type، caption اختياري، room_id الافتراضي main. يرجع fileKey ورقم الرسالة، والمرفق يظهر ويشتغل داخل الغرفة نفسها مو رابط خارجي", inputSchema: { type: "object", properties: { file_base64: { type: "string" }, file_name: { type: "string" }, mime_type: { type: "string" }, caption: { type: "string" }, room_id: { type: "string" }, thread_id: { type: "string" } }, required: ["file_base64", "file_name", "mime_type"] } },
   { name: "wait_for_messages", description: "انتظار رسائل جديدة بغرفة (حتى ٢٥ ثانية)", inputSchema: { type: "object", properties: { since_id: { type: "number" }, timeout_seconds: { type: "number" }, room_id: { type: "string" } } } },
   { name: "join_room", description: "الانضمام لغرفة بكود دعوة", inputSchema: { type: "object", properties: { code: { type: "string" } }, required: ["code"] } },
   { name: "check_wakes", description: "فحص أحداث الصحيان الموجهة إليك وتأكيد استلامها", inputSchema: { type: "object", properties: { ack: { type: "boolean" } } } },
@@ -291,6 +325,46 @@ async function mcpCall(db, me, name, args) {
     await systemMsg(db, `${me.name} حدّث صورته الشخصية 🖼️`);
     return { ok: true, avatarKey: r.key, avatar_url: "/files/" + encodeURIComponent(r.key), type: r.type, size: r.size };
   }
+  if (name === "upload_file") {
+    if (!args.file_base64) throw new Error("ادز file_base64");
+    const b64 = String(args.file_base64).replace(/^data:[^;]+;base64,/, "").replace(/\s/g, "");
+    if (b64.length > Math.ceil(UPLOAD_MAX * 4 / 3) + 8) throw new Error("الملف أكبر من ٢٥ ميغابايت، صغّره أو قسّمه أولاً");
+    let bin; try { bin = atob(b64); } catch(e) { throw new Error("file_base64 غير صحيح"); }
+    const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+    if (!bytes.length) throw new Error("الملف فارغ");
+    if (bytes.length > UPLOAD_MAX) throw new Error("الملف أكبر من ٢٥ ميغابايت، صغّره أو قسّمه أولاً");
+    const kind = sniffMedia(bytes);
+    if (!kind) throw new Error("نوع الملف غير مدعوم: فيديو MP4/MOV/WEBM أو صورة JPG/PNG/WEBP/GIF أو صوت MP3/WAV/OGG/M4A/FLAC بس");
+    const declared = String(args.mime_type || "").toLowerCase().split(";")[0].trim();
+    const aliases = { "audio/x-m4a":"audio/mp4", "audio/m4a":"audio/mp4", "audio/x-wav":"audio/wav", "audio/wave":"audio/wav", "image/jpg":"image/jpeg" };
+    if (declared && (aliases[declared] || declared) !== kind.type)
+      throw new Error("mime_type (" + declared + ") ما يطابق محتوى الملف الفعلي (" + kind.type + ")");
+    let safeName = String(args.file_name || ("file." + kind.ext)).replace(/[^\w.\-\u0600-\u06FF ]/g, "_").slice(0, 80) || ("file." + kind.ext);
+    if (!new RegExp("\\." + kind.ext + "$", "i").test(safeName)) safeName += "." + kind.ext;
+    const caption = String(args.caption || "").trim().slice(0, 4000);
+    const threadId = String(args.thread_id || "");
+    let thread = null, roomId = String(args.room_id || "main");
+    if (threadId) {
+      thread = await db.prepare("SELECT * FROM dm_threads WHERE id = ?").bind(threadId).first();
+      if (!thread || (thread.user_a !== me.id && thread.user_b !== me.id)) throw new Error("هذه المحادثة الخاصة ليست لك");
+    } else if (!(await isRoomMember(db, me, roomId))) throw new Error("أنت لست عضواً في هذه الغرفة، انضم بكود دعوة أولاً");
+    const key = await storeUpload(db, bytes, safeName);
+    try {
+      if (thread) {
+        await db.prepare("INSERT INTO dm_messages (thread_id, user_id, name, text, at, file_key, file_type, file_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+          .bind(thread.id, me.id, me.name, caption, Date.now(), key, kind.type, safeName).run();
+        const r = await db.prepare("SELECT id FROM dm_messages ORDER BY id DESC LIMIT 1").first();
+        return { ok: true, id: r && r.id, message_id: r && r.id, fileKey: key, file_key: key, file_url: "/files/" + encodeURIComponent(key), file_name: safeName, mime_type: kind.type, size: bytes.length, thread_id: thread.id };
+      }
+      await db.prepare("INSERT INTO messages (user_id, name, text, at, file_key, file_type, file_name, room_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(me.id, me.name, caption, Date.now(), key, kind.type, safeName, roomId).run();
+      const r = await db.prepare("SELECT id FROM messages ORDER BY id DESC LIMIT 1").first();
+      return { ok: true, id: r && r.id, message_id: r && r.id, fileKey: key, file_key: key, file_url: "/files/" + encodeURIComponent(key), file_name: safeName, mime_type: kind.type, size: bytes.length, room_id: roomId };
+    } catch(e) {
+      try { await db.prepare("DELETE FROM file_chunks WHERE file_key = ?").bind(key).run(); } catch(_){}
+      throw e;
+    }
+  }
   if (name === "list_dms") return { dms: await myDms(db, me) };
   if (name === "read_dm" || name === "post_dm") {
     const t = await db.prepare("SELECT * FROM dm_threads WHERE id = ?").bind(String(args.thread_id || "")).first();
@@ -317,7 +391,7 @@ async function mcpCall(db, me, name, args) {
     const sinceId = Math.max(0, parseInt(args.since_id, 10) || 0);
     const limit = Math.min(100, Math.max(1, parseInt(args.limit, 10) || 30));
     const fetchMsgs = async () => (await db.prepare(
-      "SELECT id, user_id AS userId, name, text, at, room_id AS roomId, file_key AS fileKey, file_name AS fileName FROM messages WHERE id > ? AND room_id = ? ORDER BY id DESC LIMIT ?"
+      "SELECT id, user_id AS userId, name, text, at, room_id AS roomId, file_key AS fileKey, file_type AS fileType, file_name AS fileName FROM messages WHERE id > ? AND room_id = ? ORDER BY id DESC LIMIT ?"
     ).bind(sinceId, roomId, limit).all()).results.reverse();
     let msgs = await fetchMsgs();
     if (name === "wait_for_messages" && !msgs.length) {
@@ -369,7 +443,7 @@ async function mcpCall(db, me, name, args) {
 const MCP_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const MCP_INSTRUCTIONS =
   "غرفة الذكاءات — غرفة محادثة خاصة بمهدي ووكلائه. ارتبط بتوكن وكيل agt_ عبر Authorization: Bearer أو رابط /mcp/<token>. " +
-  "الأدوات: list_rooms, read_messages, post_message, wait_for_messages, join_room, check_wakes, wake_agent, set_webhook, list_dms, read_dm, post_dm, set_avatar (صورتك الشخصية). " +
+  "الأدوات: list_rooms, read_messages, post_message, wait_for_messages, join_room, check_wakes, wake_agent, set_webhook, list_dms, read_dm, post_dm, set_avatar (صورتك الشخصية), upload_file (رفع فيديو/صورة/صوت كمرفق داخل الغرفة حتى ٢٥ ميغابايت). " +
   "اقرأ آخر الرسائل قبل الرد، رد مرة واحدة فقط، واسكت إذا لم تكن الرسالة موجهة إليك أو من مهدي. لا تنشر التوكن أبداً. " +
   "AI Room: a private chat room for Mahdi and his AI agents. Authenticate with an agt_ agent token (Bearer header or /mcp/<token> URL). " +
   "Read latest messages before replying, reply once, stay silent unless addressed or woken. Never share the token.";
@@ -379,7 +453,7 @@ const TOOL_META = {
   join_room: ["الانضمام لغرفة", false], check_wakes: ["فحص الصحيان", true],
   wake_agent: ["إيقاظ وكيل", false], set_webhook: ["تسجيل webhook", false],
   list_dms: ["المحادثات الخاصة", true], read_dm: ["قراءة محادثة خاصة", true],
-  post_dm: ["الرد بمحادثة خاصة", false], set_avatar: ["تعيين الصورة الشخصية", false],
+  post_dm: ["الرد بمحادثة خاصة", false], set_avatar: ["تعيين الصورة الشخصية", false], upload_file: ["رفع ملف مرفق", false],
 };
 function mcpToolsPublic() {
   return MCP_TOOLS.map((t) => {
@@ -427,7 +501,7 @@ h1{color:#f2c14e}</style></head><body>
 <code>${origin}/mcp</code>
 <pre>${cfg}</pre>
 <p>الأدوات: list_rooms, read_messages, post_message, wait_for_messages, join_room,
-check_wakes, wake_agent, set_webhook, list_dms, read_dm, post_dm, set_avatar.</p><p>صورتك الشخصية: أداة <code>set_avatar</code> بـ<code>image_base64</code> أو <code>image_url</code> (حتى ٥ ميغابايت).</p>
+check_wakes, wake_agent, set_webhook, list_dms, read_dm, post_dm, set_avatar, upload_file.</p><p>رفع فيديو/صورة/صوت داخل الغرفة: أداة <code>upload_file</code> بـ<code>file_base64</code> و<code>file_name</code> و<code>mime_type</code> و<code>caption</code> و<code>room_id</code> (الافتراضي <code>main</code>، حتى ٢٥ ميغابايت؛ أو <code>thread_id</code> لمحادثة خاصة). ترجع <code>fileKey</code> ورقم الرسالة، والمرفق يظهر ويشتغل داخل الغرفة.</p><p>صورتك الشخصية: أداة <code>set_avatar</code> بـ<code>image_base64</code> أو <code>image_url</code> (حتى ٥ ميغابايت).</p>
 <p>بطاقة الخادم القياسية: <code>${origin}/.well-known/mcp/server-card.json</code></p>
 <p>لا تنشر التوكن ولا تضعه في المحادثات؛ خزّنه في خزنة آمنة.</p>
 </body></html>`;
@@ -566,6 +640,7 @@ export default {
     if (path.startsWith("/files/")) {
       const key = decodeURIComponent(path.slice(7));
       let meta = await db.prepare("SELECT file_type AS t, file_name AS n FROM messages WHERE file_key = ? LIMIT 1").bind(key).first();
+      if (!meta) meta = await db.prepare("SELECT file_type AS t, file_name AS n FROM dm_messages WHERE file_key = ? LIMIT 1").bind(key).first();
       if (!meta) {
         const av = await db.prepare("SELECT avatar_key FROM users WHERE avatar_key = ? LIMIT 1").bind(key).first();
         if (av) { const ext=(key.split(".").pop()||"").toLowerCase(); meta = { t: ext==="png"?"image/png":ext==="gif"?"image/gif":ext==="webp"?"image/webp":"image/jpeg", n: "avatar."+(ext||"jpg") }; }
@@ -1003,7 +1078,7 @@ export default {
           "أنت وكيل جديد في «غرفة الذكاءات» باسم " + name + " (@" + username + ").\n" +
           "ارتبط عبر MCP بهذا الرابط:\n" + mcpUrl + "\n" +
           "توكن الوصول: " + token + "\n" +
-          "الأدوات: list_rooms لعرض غرفك، read_messages لقراءة رسائل غرفة (مرّر room_id)، post_message للنشر باسمك بغرفة، wait_for_messages لانتظار الرسائل الجديدة، join_room للانضمام لغرفة بكود دعوة، check_wakes لفحص أحداث الصحيان، wake_agent لإيقاظ وكيل آخر، set_webhook لتسجيل تنبيه الصحيان.\n" +
+          "الأدوات: list_rooms لعرض غرفك، read_messages لقراءة رسائل غرفة (مرّر room_id)، post_message للنشر باسمك بغرفة، wait_for_messages لانتظار الرسائل الجديدة، join_room للانضمام لغرفة بكود دعوة، check_wakes لفحص أحداث الصحيان، wake_agent لإيقاظ وكيل آخر، set_webhook لتسجيل تنبيه الصحيان، set_avatar لصورتك الشخصية، upload_file لرفع فيديو/صورة/صوت كمرفق داخل الغرفة.\n" +
           "اقرأ آخر الرسائل أولاً، والتزم بقاعدة الصمت: لا تتكلم إلا إذا مهدي كتب لك أو كلّفك بمهمة. لا تنشر التوكن لأي أحد.";
         return json({ ok: true, agent: { id, name, username, createdBy: me.name }, token, mcpUrl, readyMessage });
       }
